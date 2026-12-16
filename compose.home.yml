@@ -1,0 +1,180 @@
+# LingLang Home — one household, one machine, no cloud keys.
+#
+#   cp .env.home.example .env        # pick a tier, set ports/endpoints
+#   docker compose -f compose.home.yml up -d
+#
+# Tiers are compose profiles (set COMPOSE_PROFILES in .env):
+#   (none)  remote — point LINGLANG_{LLM,STT,TTS}_* at endpoints you already run
+#   cpu            — llama.cpp CPU + speaches CPU            (experimental, unverified)
+#   gpu8|gpu16|gpu24 — llama.cpp CUDA + speaches CUDA         (unverified, see README)
+#   https          — Caddy `tls internal` in front of the app (LAN microphones)
+# Full guide: docs/linglang-home/README.md
+name: linglang-home
+
+services:
+  linglang:
+    image: localhost/linglang-home:${LINGLANG_VERSION:-1.0.0-rc.3}
+    build:
+      context: .
+      dockerfile: Dockerfile.home
+    # Host networking: WebRTC host candidates must be reachable from LAN
+    # devices. Every port below binds explicitly; nothing is published.
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    volumes:
+      - linglang-data:/data
+    environment:
+      LINGLANG_PORT: ${LINGLANG_PORT:-8780}
+      LINGLANG_VOICE_PORT: ${LINGLANG_VOICE_PORT:-8781}
+      LINGLANG_PG_PORT: ${LINGLANG_PG_PORT:-8782}
+      LINGLANG_BIND: ${LINGLANG_BIND:-127.0.0.1}
+      LINGLANG_SIGNUP: ${LINGLANG_SIGNUP:-invite}
+      LINGLANG_MIN_PASSWORD_LENGTH: ${LINGLANG_MIN_PASSWORD_LENGTH:-8}
+      LINGLANG_TELEMETRY: "off"
+      # Hosted-only data-retention notice/banner: off in Home (data stays on the box).
+      LINGLANG_RETENTION_NOTICE: ${LINGLANG_RETENTION_NOTICE:-off}
+      LINGLANG_PROVIDER_POLICY: deployment
+      SERVICE_MODE: ${SERVICE_MODE:-cloud}
+      # One OpenAI-compatible LLM for every role (conversation, processor,
+      # planner, review). Defaults target the tier's own llm service.
+      LINGLANG_LLM_URL: ${LINGLANG_LLM_URL:-http://127.0.0.1:8783/v1}
+      LINGLANG_LLM_MODEL: ${LINGLANG_LLM_MODEL:-linglang-llm}
+      LINGLANG_LLM_API_KEY: ${LINGLANG_LLM_API_KEY:-}
+      LINGLANG_LLM_EXTRA_BODY: ${LINGLANG_LLM_EXTRA_BODY:-}
+      # SRS grading timeout on the shared local LLM (runtime default 90000 ms).
+      PROCESSOR_LLM_TIMEOUT_MS: ${PROCESSOR_LLM_TIMEOUT_MS:-}
+      LINGLANG_STT_URL: ${LINGLANG_STT_URL:-http://127.0.0.1:8784/v1}
+      LINGLANG_STT_MODEL: ${LINGLANG_STT_MODEL:-Systran/faster-whisper-small}
+      LINGLANG_STT_API_KEY: ${LINGLANG_STT_API_KEY:-}
+      LINGLANG_TTS_URL: ${LINGLANG_TTS_URL:-http://127.0.0.1:8784/v1}
+      LINGLANG_TTS_MODEL: ${LINGLANG_TTS_MODEL:-speaches-ai/Kokoro-82M-v1.0-ONNX}
+      LINGLANG_TTS_API_KEY: ${LINGLANG_TTS_API_KEY:-}
+      LINGLANG_TTS_VOICE: ${LINGLANG_TTS_VOICE:-pf_dora}
+      # Optional per-target-language TTS model/voice on the same speech server
+      # (Kokoro has no ru/ar; use Piper there). Empty = the defaults above.
+      LINGLANG_TTS_MODEL_EN: ${LINGLANG_TTS_MODEL_EN:-}
+      LINGLANG_TTS_VOICE_EN: ${LINGLANG_TTS_VOICE_EN:-}
+      LINGLANG_TTS_MODEL_ES: ${LINGLANG_TTS_MODEL_ES:-}
+      LINGLANG_TTS_VOICE_ES: ${LINGLANG_TTS_VOICE_ES:-}
+      LINGLANG_TTS_MODEL_FR: ${LINGLANG_TTS_MODEL_FR:-}
+      LINGLANG_TTS_VOICE_FR: ${LINGLANG_TTS_VOICE_FR:-}
+      LINGLANG_TTS_MODEL_PT: ${LINGLANG_TTS_MODEL_PT:-}
+      LINGLANG_TTS_VOICE_PT: ${LINGLANG_TTS_VOICE_PT:-}
+      LINGLANG_TTS_MODEL_RU: ${LINGLANG_TTS_MODEL_RU:-}
+      LINGLANG_TTS_VOICE_RU: ${LINGLANG_TTS_VOICE_RU:-}
+      LINGLANG_TTS_MODEL_AR: ${LINGLANG_TTS_MODEL_AR:-}
+      LINGLANG_TTS_VOICE_AR: ${LINGLANG_TTS_VOICE_AR:-}
+      # Optional hosted mode; never required. Leave empty for a key-free box.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    # No depends_on on the model services: they are optional per tier and the
+    # app reaches them lazily (login, Library and Word Bank work while a model
+    # is still downloading; voice waits for /health). `required: false`
+    # depends_on is not portable to podman-compose.
+
+  # ---------------------------------------------------------------- models
+  # Model services use host networking too and bind 127.0.0.1 only: the same
+  # exposure as a 127.0.0.1 port mapping, without depending on rootless
+  # network helpers (pasta/slirp4netns) or container DNS.
+  models-fetch:
+    image: localhost/linglang-home:${LINGLANG_VERSION:-1.0.0-rc.3}
+    profiles: [cpu, gpu8, gpu16, gpu24]
+    restart: "no"
+    network_mode: host
+    command: ["python", "/app/deploy/home/models_fetch.py", "--tier", "${LINGLANG_TIER:-cpu}",
+              "--speech-url", "http://127.0.0.1:${LINGLANG_SPEECH_PORT:-8784}", "--speech-cache", "/speech-cache"]
+    volumes:
+      - linglang-models:/models
+      # Seeds Piper voices speaches does not publish (pt_PT) into its cache.
+      - linglang-speech-cache:/speech-cache
+
+  llm-cpu:
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:d69b6baeb6a14f7a40a87154ab98dd76bf043656321c533121d6bd6e9f515cf3
+    profiles: [cpu]
+    restart: unless-stopped
+    network_mode: host
+    command: ["-m", "/models/llm/${LINGLANG_LLM_FILE:-gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf}",
+              "--alias", "${LINGLANG_LLM_MODEL:-linglang-llm}", "--host", "127.0.0.1", "--port", "${LINGLANG_LLM_PORT:-8783}",
+              "-c", "${LINGLANG_LLM_CTX:-8192}", "-np", "${LINGLANG_LLM_PARALLEL:-3}", "--jinja",
+              "-ngl", "${LINGLANG_LLM_GPU_LAYERS:-0}"]
+    volumes: ["linglang-models:/models:ro"]
+    depends_on:
+      models-fetch: {condition: service_completed_successfully}
+    healthcheck: &llm-health
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${LINGLANG_LLM_PORT:-8783}/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 60s
+
+  llm-gpu:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:c4077ed0aa6ac77c36651245188580cd39e28a6389c538431c8bcb4008871396
+    profiles: [gpu8, gpu16, gpu24]
+    restart: unless-stopped
+    network_mode: host
+    command: ["-m", "/models/llm/${LINGLANG_LLM_FILE:-gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf}",
+              "--alias", "${LINGLANG_LLM_MODEL:-linglang-llm}", "--host", "127.0.0.1", "--port", "${LINGLANG_LLM_PORT:-8783}",
+              "-c", "${LINGLANG_LLM_CTX:-8192}", "-np", "${LINGLANG_LLM_PARALLEL:-3}", "--jinja",
+              "-ngl", "${LINGLANG_LLM_GPU_LAYERS:-999}", "--flash-attn", "on"]
+    volumes: ["linglang-models:/models:ro"]
+    depends_on:
+      models-fetch: {condition: service_completed_successfully}
+    healthcheck: *llm-health
+    deploy: &nvidia
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  speech-cpu:
+    image: ghcr.io/speaches-ai/speaches:0.8.3-cpu@sha256:21e3df06d842fb7802ab470dd77c25f0e8c0d22950e8d8c6ae886e851af53ef8
+    profiles: [cpu]
+    restart: unless-stopped
+    network_mode: host
+    environment: &speech-env
+      # Never translate: Whisper runs with language auto-detection.
+      WHISPER__TTL: "-1"
+      UVICORN_HOST: 127.0.0.1
+      UVICORN_PORT: ${LINGLANG_SPEECH_PORT:-8784}
+    volumes: ["linglang-speech-cache:/home/ubuntu/.cache/huggingface/hub"]
+    healthcheck: &speech-health
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${LINGLANG_SPEECH_PORT:-8784}/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  speech-gpu:
+    image: ghcr.io/speaches-ai/speaches:0.8.3-cuda@sha256:9abc6968a883e77ead9286c38a6ccf3139dcad518b783deeebb7be2ced50e972
+    profiles: [gpu8, gpu16, gpu24]
+    restart: unless-stopped
+    network_mode: host
+    environment: *speech-env
+    volumes: ["linglang-speech-cache:/home/ubuntu/.cache/huggingface/hub"]
+    healthcheck: *speech-health
+    deploy: *nvidia
+
+  # ---------------------------------------------------------------- https
+  https:
+    image: docker.io/library/caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    profiles: [https]
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      LINGLANG_PORT: ${LINGLANG_PORT:-8780}
+      LINGLANG_HTTPS_PORT: ${LINGLANG_HTTPS_PORT:-8443}
+      LINGLANG_HOSTNAME: ${LINGLANG_HOSTNAME:-linglang.home.arpa}
+    volumes:
+      # `z`: relabel for SELinux hosts (Fedora/RHEL), where an unlabeled bind
+      # mount is unreadable and Caddy crash-loops. Ignored where SELinux is off.
+      - ./deploy/home/Caddyfile:/etc/caddy/Caddyfile:ro,z
+      - linglang-caddy:/data
+
+volumes:
+  linglang-data:
+  linglang-models:
+  linglang-speech-cache:
+  linglang-caddy:

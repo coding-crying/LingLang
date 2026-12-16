@@ -1,0 +1,16 @@
+const en = { conversation: 'Conversation', startTalking: 'Start talking', startConversation: 'Start conversation', ready: 'Ready', connecting: 'Connecting…', connected: 'Connected', end: 'End conversation', mute: 'Mute microphone', unmute: 'Unmute microphone', speaker: 'Enable speaker' };
+type VoiceCopy = { [K in keyof typeof en]: string };
+export const voiceCopy: Record<string, VoiceCopy> = {
+  en,
+  ru: { conversation: 'Разговор', startTalking: 'Начать разговор', startConversation: 'Начать разговор', ready: 'Готово', connecting: 'Подключение…', connected: 'Подключено', end: 'Завершить разговор', mute: 'Выключить микрофон', unmute: 'Включить микрофон', speaker: 'Включить звук' },
+  zh: { conversation: '对话', startTalking: '开始对话', startConversation: '开始对话', ready: '准备就绪', connecting: '正在连接…', connected: '已连接', end: '结束对话', mute: '关闭麦克风', unmute: '开启麦克风', speaker: '开启声音' },
+  ja: { conversation: '会話', startTalking: '会話を始める', startConversation: '会話を始める', ready: '準備完了', connecting: '接続中…', connected: '接続済み', end: '会話を終了', mute: 'マイクをミュート', unmute: 'マイクのミュートを解除', speaker: '音声を有効にする' },
+  pt: { conversation: 'Conversa', startTalking: 'Começar a conversar', startConversation: 'Iniciar conversa', ready: 'Pronto', connecting: 'Conectando…', connected: 'Conectado', end: 'Encerrar conversa', mute: 'Silenciar microfone', unmute: 'Ativar microfone', speaker: 'Ativar áudio' },
+  es: { conversation: 'Conversación', startTalking: 'Empezar a hablar', startConversation: 'Iniciar conversación', ready: 'Listo', connecting: 'Conectando…', connected: 'Conectado', end: 'Finalizar conversación', mute: 'Silenciar micrófono', unmute: 'Activar micrófono', speaker: 'Activar audio' },
+  fr: { conversation: 'Conversation', startTalking: 'Commencer à parler', startConversation: 'Commencer la conversation', ready: 'Prêt', connecting: 'Connexion…', connected: 'Connecté', end: 'Terminer la conversation', mute: 'Couper le micro', unmute: 'Activer le micro', speaker: 'Activer le son' },
+  de: { conversation: 'Gespräch', startTalking: 'Lossprechen', startConversation: 'Gespräch starten', ready: 'Bereit', connecting: 'Verbindung wird hergestellt…', connected: 'Verbunden', end: 'Gespräch beenden', mute: 'Mikrofon stummschalten', unmute: 'Mikrofon einschalten', speaker: 'Ton aktivieren' },
+  it: { conversation: 'Conversazione', startTalking: 'Inizia a parlare', startConversation: 'Inizia conversazione', ready: 'Pronto', connecting: 'Connessione…', connected: 'Connesso', end: 'Termina conversazione', mute: 'Disattiva microfono', unmute: 'Attiva microfono', speaker: 'Attiva audio' },
+  ko: { conversation: '대화', startTalking: '대화 시작', startConversation: '대화 시작', ready: '준비됨', connecting: '연결 중…', connected: '연결됨', end: '대화 종료', mute: '마이크 끄기', unmute: '마이크 켜기', speaker: '소리 켜기' },
+  ar: { conversation: 'محادثة', startTalking: 'بدء المحادثة', startConversation: 'بدء المحادثة', ready: 'جاهز', connecting: 'جارٍ الاتصال…', connected: 'متصل', end: 'إنهاء المحادثة', mute: 'كتم الميكروفون', unmute: 'تشغيل الميكروفون', speaker: 'تشغيل الصوت' },
+  hi: { conversation: 'बातचीत', startTalking: 'बातचीत शुरू करें', startConversation: 'बातचीत शुरू करें', ready: 'तैयार', connecting: 'कनेक्ट हो रहा है…', connected: 'कनेक्ट है', end: 'बातचीत समाप्त करें', mute: 'माइक्रोफ़ोन बंद करें', unmute: 'माइक्रोफ़ोन चालू करें', speaker: 'आवाज़ चालू करें' },
+};

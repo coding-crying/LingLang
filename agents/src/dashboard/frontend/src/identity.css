@@ -1,0 +1,899 @@
+/* SPDX-License-Identifier: Apache-2.0
+ *
+ * LingLang identity layer. Imported last (after polish.css) from main.tsx.
+ * Presentation only: no learning, voice, auth or provider behaviour lives here.
+ *
+ * The system in four rules:
+ *   1. Graphite hardware, paper content. The rail (sidebar / mobile deck) and the
+ *      call console are graphite in both themes; everything you read sits on paper.
+ *   2. Coral is a signal. The vivid --coral fill is reserved for the thing you press
+ *      to speak and for a live microphone. Text-safe coral (--accent) marks state.
+ *   3. Capsules are pressed, soft squares hold. Actions use --shape-key and travel
+ *      when pressed; fields, tiles and panels use the squarer shape roles.
+ *   4. One motif: voice bars (brand tile, current-page marker, tutor avatar,
+ *      typing indicator, the idle voice line).
+ */
+
+:root {
+  --voice-line: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22336%22 height=%2248%22 viewBox=%220 0 336 48%22%3E%3Crect x=%221.5%22 y=%2221.1%22 width=%223%22 height=%225.8%22 rx=%221.5%22/%3E%3Crect x=%227.5%22 y=%2219.3%22 width=%223%22 height=%229.4%22 rx=%221.5%22/%3E%3Crect x=%2213.5%22 y=%2218.6%22 width=%223%22 height=%2210.8%22 rx=%221.5%22/%3E%3Crect x=%2219.5%22 y=%2215.1%22 width=%223%22 height=%2217.9%22 rx=%221.5%22/%3E%3Crect x=%2225.5%22 y=%2216.1%22 width=%223%22 height=%2215.8%22 rx=%221.5%22/%3E%3Crect x=%2231.5%22 y=%2213.6%22 width=%223%22 height=%2220.8%22 rx=%221.5%22/%3E%3Crect x=%2237.5%22 y=%2212.5%22 width=%223%22 height=%2223.0%22 rx=%221.5%22/%3E%3Crect x=%2243.5%22 y=%2213.1%22 width=%223%22 height=%2221.8%22 rx=%221.5%22/%3E%3Crect x=%2249.5%22 y=%226.7%22 width=%223%22 height=%2234.7%22 rx=%221.5%22/%3E%3Crect x=%2255.5%22 y=%2210.2%22 width=%223%22 height=%2227.7%22 rx=%221.5%22/%3E%3Crect x=%2261.5%22 y=%225.1%22 width=%223%22 height=%2237.9%22 rx=%221.5%22/%3E%3Crect x=%2267.5%22 y=%228.4%22 width=%223%22 height=%2231.3%22 rx=%221.5%22/%3E%3Crect x=%2273.5%22 y=%228.8%22 width=%223%22 height=%2230.4%22 rx=%221.5%22/%3E%3Crect x=%2279.5%22 y=%2212.1%22 width=%223%22 height=%2223.8%22 rx=%221.5%22/%3E%3Crect x=%2285.5%22 y=%2212.1%22 width=%223%22 height=%2223.9%22 rx=%221.5%22/%3E%3Crect x=%2291.5%22 y=%2211.9%22 width=%223%22 height=%2224.1%22 rx=%221.5%22/%3E%3Crect x=%2297.5%22 y=%2213.8%22 width=%223%22 height=%2220.4%22 rx=%221.5%22/%3E%3Crect x=%22103.5%22 y=%2216.0%22 width=%223%22 height=%2215.9%22 rx=%221.5%22/%3E%3Crect x=%22109.5%22 y=%2219.3%22 width=%223%22 height=%229.5%22 rx=%221.5%22/%3E%3Crect x=%22115.5%22 y=%2218.6%22 width=%223%22 height=%2210.7%22 rx=%221.5%22/%3E%3Crect x=%22121.5%22 y=%2215.4%22 width=%223%22 height=%2217.2%22 rx=%221.5%22/%3E%3Crect x=%22127.5%22 y=%2214.3%22 width=%223%22 height=%2219.5%22 rx=%221.5%22/%3E%3Crect x=%22133.5%22 y=%2213.0%22 width=%223%22 height=%2222.0%22 rx=%221.5%22/%3E%3Crect x=%22139.5%22 y=%227.9%22 width=%223%22 height=%2232.2%22 rx=%221.5%22/%3E%3Crect x=%22145.5%22 y=%229.0%22 width=%223%22 height=%2229.9%22 rx=%221.5%22/%3E%3Crect x=%22151.5%22 y=%221.7%22 width=%223%22 height=%2244.5%22 rx=%221.5%22/%3E%3Crect x=%22157.5%22 y=%229.6%22 width=%223%22 height=%2228.8%22 rx=%221.5%22/%3E%3Crect x=%22163.5%22 y=%222.4%22 width=%223%22 height=%2243.3%22 rx=%221.5%22/%3E%3Crect x=%22169.5%22 y=%228.8%22 width=%223%22 height=%2230.5%22 rx=%221.5%22/%3E%3Crect x=%22175.5%22 y=%227.7%22 width=%223%22 height=%2232.5%22 rx=%221.5%22/%3E%3Crect x=%22181.5%22 y=%226.8%22 width=%223%22 height=%2234.4%22 rx=%221.5%22/%3E%3Crect x=%22187.5%22 y=%2210.4%22 width=%223%22 height=%2227.3%22 rx=%221.5%22/%3E%3Crect x=%22193.5%22 y=%225.9%22 width=%223%22 height=%2236.1%22 rx=%221.5%22/%3E%3Crect x=%22199.5%22 y=%2211.1%22 width=%223%22 height=%2225.8%22 rx=%221.5%22/%3E%3Crect x=%22205.5%22 y=%2211.5%22 width=%223%22 height=%2224.9%22 rx=%221.5%22/%3E%3Crect x=%22211.5%22 y=%2215.4%22 width=%223%22 height=%2217.2%22 rx=%221.5%22/%3E%3Crect x=%22217.5%22 y=%2218.6%22 width=%223%22 height=%2210.8%22 rx=%221.5%22/%3E%3Crect x=%22223.5%22 y=%2220.0%22 width=%223%22 height=%228.0%22 rx=%221.5%22/%3E%3Crect x=%22229.5%22 y=%2217.0%22 width=%223%22 height=%2214.1%22 rx=%221.5%22/%3E%3Crect x=%22235.5%22 y=%2213.8%22 width=%223%22 height=%2220.5%22 rx=%221.5%22/%3E%3Crect x=%22241.5%22 y=%2211.0%22 width=%223%22 height=%2226.1%22 rx=%221.5%22/%3E%3Crect x=%22247.5%22 y=%2210.3%22 width=%223%22 height=%2227.4%22 rx=%221.5%22/%3E%3Crect x=%22253.5%22 y=%226.9%22 width=%223%22 height=%2234.1%22 rx=%221.5%22/%3E%3Crect x=%22259.5%22 y=%2210.8%22 width=%223%22 height=%2226.5%22 rx=%221.5%22/%3E%3Crect x=%22265.5%22 y=%229.0%22 width=%223%22 height=%2230.0%22 rx=%221.5%22/%3E%3Crect x=%22271.5%22 y=%229.9%22 width=%223%22 height=%2228.1%22 rx=%221.5%22/%3E%3Crect x=%22277.5%22 y=%2210.9%22 width=%223%22 height=%2226.1%22 rx=%221.5%22/%3E%3Crect x=%22283.5%22 y=%227.3%22 width=%223%22 height=%2233.5%22 rx=%221.5%22/%3E%3Crect x=%22289.5%22 y=%2212.4%22 width=%223%22 height=%2223.3%22 rx=%221.5%22/%3E%3Crect x=%22295.5%22 y=%228.4%22 width=%223%22 height=%2231.2%22 rx=%221.5%22/%3E%3Crect x=%22301.5%22 y=%2214.4%22 width=%223%22 height=%2219.3%22 rx=%221.5%22/%3E%3Crect x=%22307.5%22 y=%2213.9%22 width=%223%22 height=%2220.2%22 rx=%221.5%22/%3E%3Crect x=%22313.5%22 y=%2217.4%22 width=%223%22 height=%2213.1%22 rx=%221.5%22/%3E%3Crect x=%22319.5%22 y=%2218.5%22 width=%223%22 height=%2210.9%22 rx=%221.5%22/%3E%3Crect x=%22325.5%22 y=%2219.6%22 width=%223%22 height=%228.7%22 rx=%221.5%22/%3E%3Crect x=%22331.5%22 y=%2221.1%22 width=%223%22 height=%225.8%22 rx=%221.5%22/%3E%3C/svg%3E");
+}
+
+/* ── 1. Type ───────────────────────────────────────────────────────── */
+body {
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 1.5;
+  text-rendering: optimizeLegibility;
+}
+h1,
+h2,
+h3 {
+  font-family: var(--font-ui);
+}
+.linglang-brand,
+.auth-brand span,
+.library-heading h1,
+.login-card h1,
+.word-detail-sheet h2,
+.material-dialog .modal__heading,
+.background-dialog .modal__heading,
+.polished-sheet .drawer__body h2:first-child,
+.onboarding-card h2 {
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
+  letter-spacing: -0.025em;
+}
+
+/* ── 2. Keys (buttons) ─────────────────────────────────────────────── */
+.button {
+  border-radius: var(--shape-key);
+  font-weight: 600;
+  transition:
+    transform 140ms var(--ease-key),
+    background-color 120ms ease,
+    box-shadow 140ms var(--ease-key),
+    color 120ms ease;
+}
+.button:active,
+.button[data-pressed='true'] {
+  transform: translateY(1px) scale(0.985);
+}
+:where(.button, .btn-primary, .btn-text, .add-material-button, .login-card .button) {
+  border-radius: var(--shape-key);
+}
+.login-card .button,
+.add-material-button {
+  border-radius: var(--shape-key);
+}
+@media (pointer: coarse) {
+  .button:not(.button--icon-only) {
+    min-height: 44px;
+  }
+  
+
+}
+
+/* Primary: a coral key with ink lettering, a lit top edge and a lip that
+ * closes when pressed. */
+.button--primary {
+  --button-bg: var(--coral);
+  --button-bg-hover: var(--coral-hi);
+  --button-bg-pressed: var(--coral-lo);
+  --button-fg: var(--on-coral);
+  color: var(--on-coral);
+  background-image: linear-gradient(180deg, #ffffff2e, #ffffff00 58%);
+  box-shadow:
+    inset 0 1px 0 #ffffff61,
+    inset 0 -2px 0 #0000001f,
+    0 1px 2px #20212a2e,
+    0 8px 18px -10px var(--coral-lo);
+}
+.button--primary:active,
+.button--primary[data-pressed='true'] {
+  background-image: none;
+  box-shadow:
+    inset 0 2px 5px #00000038,
+    0 0 0 #0000;
+}
+.button--primary:disabled,
+.button--primary[aria-disabled='true'] {
+  box-shadow: none;
+  background-image: none;
+}
+
+/* Secondary: a paper key with an ink label. Coral stays reserved. */
+.button--secondary,
+.button--tertiary {
+  --button-bg: var(--surface);
+  --button-bg-hover: var(--surface-secondary);
+  --button-bg-pressed: var(--surface-tertiary);
+  --button-fg: var(--foreground);
+  box-shadow:
+    inset 0 0 0 1px var(--border),
+    0 1px 0 var(--border);
+}
+.button--secondary:active,
+.button--secondary[data-pressed='true'],
+.button--tertiary:active,
+.button--tertiary[data-pressed='true'] {
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+/* Choice keys (radio-like toggle buttons): every option reads as pressable,
+ * the chosen one is tinted and ringed. */
+.toggle-button {
+  border-radius: var(--shape-key);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.toggle-button[data-selected='true'],
+.toggle-button[aria-checked='true'],
+.toggle-button[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.button--danger {
+  box-shadow:
+    inset 0 1px 0 #ffffff3d,
+    inset 0 -2px 0 #0000001f;
+}
+
+/* ── 3. Fields ─────────────────────────────────────────────────────── */
+:where(.app-shell, [role='dialog'], .login-card)
+  :where(select, input:not([type='radio']):not([type='checkbox']):not([type='range']), textarea) {
+  border-radius: var(--shape-field);
+}
+
+.material-filters select,
+.material-language-field select,
+.language-search,
+.tutor-voice-picker select,
+.profile-tab .settings-card select,
+.profile-tab .settings-card textarea {
+  border-radius: var(--shape-field);
+}
+:where(.app-shell, [role='dialog'], .login-card) :is(.input, .textarea) {
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+/* ── 4. Rail: sidebar, mobile header, bottom deck ──────────────────── */
+/* Graphite scope. Existing rules inside these containers read the same
+ * variable names, so remapping them here restyles every child coherently
+ * (text, borders, hover fills, focus rings) without per-rule overrides. */
+.app-sidebar,
+.mobile-app-header,
+.shell-nav--bottom,
+.voice-tab .voice-controls:not(.voice-controls-hero),
+.voice-tab .voicectl {
+  --text: var(--rail-text);
+  --text-dim: var(--rail-muted);
+  --text-faint: var(--rail-muted);
+  --muted: var(--rail-muted);
+  --ll-border: var(--rail-border);
+  --border: var(--rail-border);
+  --border-soft: var(--rail-border);
+  --separator: var(--rail-border);
+  --ll-surface: var(--rail);
+  --surface2: var(--rail-2);
+  --surface3: var(--rail-3);
+  --default: var(--rail-2);
+  --default-hover: var(--rail-3);
+  --default-foreground: var(--rail-text);
+  --focus: var(--rail-focus);
+  --accent: var(--rail-focus);
+  --accent-border: color-mix(in srgb, var(--coral) 55%, transparent);
+  --accent-soft: color-mix(in srgb, var(--coral) 18%, var(--rail));
+  --accent-soft-foreground: var(--rail-focus);
+  --good: var(--rail-good);
+  --bad: var(--rail-bad);
+  background: var(--rail);
+  color: var(--rail-text);
+}
+
+/* Brand: the existing voice-bars glyph, set as ink bars on a coral tile. */
+.linglang-brand {
+  gap: 11px;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--text);
+}
+.linglang-brand > svg,
+.auth-brand > svg {
+  box-sizing: border-box;
+  width: 34px;
+  height: 34px;
+  padding: 7px;
+  border-radius: 11px;
+  background: var(--coral);
+  background-image: linear-gradient(180deg, #ffffff38, #ffffff00 60%);
+  color: var(--on-coral);
+  box-shadow:
+    inset 0 1px 0 #ffffff66,
+    inset 0 -2px 0 #0000001f;
+  stroke-width: 2.6;
+}
+.linglang-brand > span > span {
+  color: var(--coral);
+}
+.mobile-app-header {
+  min-height: 0;
+  padding: calc(8px + env(safe-area-inset-top)) 12px 8px 16px;
+  border-bottom: 0;
+}
+.mobile-app-header .linglang-brand {
+  font-size: 18px;
+  gap: 9px;
+}
+.mobile-app-header .linglang-brand > svg {
+  width: 28px;
+  height: 28px;
+  padding: 6px;
+  border-radius: 9px;
+}
+.shell-theme-toggle {
+  border-radius: 50%;
+}
+
+/* Navigation. The current page is marked by a coral voice bar and full-strength
+ * text; colour is never the only cue (aria-current, weight and the bar). */
+.shell-nav-item {
+  color: var(--rail-muted);
+  font-weight: 600;
+  box-shadow: none;
+}
+.shell-nav-item[aria-current='page'] {
+  color: var(--rail-text);
+}
+.shell-nav-item[aria-current='page'] .shell-nav-icon {
+  color: var(--coral);
+}
+.shell-nav--bottom {
+  gap: 0;
+  padding: 0 10px env(safe-area-inset-bottom);
+  border-top: 1px solid var(--rail-border);
+}
+.shell-nav--bottom .shell-nav-item,
+.shell-nav--bottom .shell-nav-item[aria-current='page'] {
+  height: 60px;
+  border-radius: 0;
+  background: transparent;
+  font-size: 11.5px;
+  line-height: 16px;
+}
+.shell-nav--bottom .shell-nav-item[data-hovered='true'] {
+  background: transparent;
+  color: var(--rail-text);
+}
+.shell-nav--bottom .shell-nav-item[aria-current='page'] .shell-nav-icon,
+.shell-nav--bottom .shell-nav-icon {
+  background: transparent;
+}
+.shell-nav--bottom .shell-nav-item::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 28px;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  background: var(--coral);
+  transform: translateX(-50%) scaleX(0);
+  transition: transform 180ms var(--ease-key);
+}
+.shell-nav--bottom .shell-nav-item[aria-current='page']::before {
+  transform: translateX(-50%) scaleX(1);
+}
+
+@media (min-width: 960px) {
+  .app-shell {
+    grid-template-columns: 248px minmax(0, 1fr);
+  }
+  .app-sidebar {
+    gap: 34px;
+    padding: 24px 14px 16px;
+    border-right: 0;
+    background: var(--rail);
+  }
+  .app-sidebar > .linglang-brand {
+    margin: 0 8px;
+    font-size: 22px;
+  }
+  .shell-nav--sidebar {
+    gap: 4px;
+  }
+  .shell-nav--sidebar .shell-nav-item {
+    height: 46px;
+    min-height: 46px;
+    padding: 0 14px;
+    gap: 13px;
+    border-radius: 14px;
+    font-size: 14.5px;
+    color: var(--rail-muted);
+  }
+  .shell-nav--sidebar .shell-nav-item[data-hovered='true']:not([aria-current='page']) {
+    background: var(--rail-2);
+    color: var(--rail-text);
+  }
+  .shell-nav--sidebar .shell-nav-item[aria-current='page'] {
+    background: var(--rail-2);
+    color: var(--rail-text);
+    box-shadow: inset 0 1px 0 #ffffff0f;
+  }
+  .shell-nav--sidebar .shell-nav-item::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: 0;
+    top: 50%;
+    width: 4px;
+    height: 22px;
+    border-radius: 0 4px 4px 0;
+    background: var(--coral);
+    transform: translateY(-50%) scaleY(0);
+    transition: transform 180ms var(--ease-key);
+  }
+  [dir='rtl'] .shell-nav--sidebar .shell-nav-item::before {
+    border-radius: 4px 0 0 4px;
+  }
+  .shell-nav--sidebar .shell-nav-item[aria-current='page']::before {
+    transform: translateY(-50%) scaleY(1);
+  }
+  .sidebar-footer {
+    padding-top: 0;
+    border-top: 0;
+  }
+  .sidebar-language {
+    min-height: 66px;
+    padding: 10px 12px;
+    border-radius: 18px;
+    background: var(--rail-2);
+    box-shadow: inset 0 0 0 1px var(--rail-border);
+    color: var(--rail-muted);
+  }
+  .sidebar-language[data-hovered='true'] {
+    background: var(--rail-3);
+  }
+  .sidebar-language-flag {
+    font-size: 26px;
+    line-height: 1;
+  }
+  .sidebar-caption {
+    color: var(--rail-muted);
+    font-size: 11.5px;
+  }
+  .sidebar-language-name {
+    color: var(--rail-text);
+    font-size: 15px;
+  }
+  .sidebar-account {
+    margin-top: 12px;
+    padding: 12px 0 0 6px;
+    border-top: 1px solid var(--rail-border);
+  }
+  .sidebar-avatar {
+    border: 0;
+    background: var(--rail-3);
+    color: var(--rail-text);
+  }
+  .sidebar-user-name {
+    color: var(--rail-muted);
+  }
+}
+
+/* Beta is a caution, not a brand moment: amber, not coral. */
+.language-beta-badge,
+.profile-beta {
+  border: 1px solid color-mix(in srgb, var(--amber) 60%, transparent);
+  border-radius: 999px;
+  background: var(--amber-soft);
+  color: var(--amber-foreground);
+  font-weight: 600;
+}
+.app-sidebar .language-beta-badge {
+  background: transparent;
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 45%, transparent);
+}
+
+/* ── 6. Library and Word Bank ──────────────────────────────────────── */
+/* Decorative all-caps eyebrows go. The eyebrow in a material dialog is not
+ * decoration (it names the material kind), so it stays, set quietly. */
+
+.background-dialog .dialog-eyebrow {
+  display: none;
+}
+.material-dialog .dialog-eyebrow {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.library-heading h1 {
+  margin-top: 0;
+  font-size: 38px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+}
+.library-tabs {
+  gap: 28px;
+  border-bottom-color: var(--separator);
+}
+.library-tabs > button {
+  position: relative;
+  border-bottom: 0;
+  font-size: 15px;
+}
+.library-tabs > button[aria-selected='true'] {
+  border-bottom: 0;
+}
+.library-tabs > button::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  bottom: -1px;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--coral);
+  transform: scaleX(0);
+  transition: transform 180ms var(--ease-key);
+}
+.library-tabs > button[aria-selected='true']::after {
+  transform: scaleX(1);
+}
+.library-tabs > button > span {
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.library-empty {
+  border: 1.5px dashed var(--border);
+  border-radius: var(--shape-panel);
+  background: transparent;
+}
+.library-empty > svg,
+.file-drop-zone > svg {
+  color: var(--accent);
+}
+.library-empty h3 {
+  font-family: var(--font-display);
+  font-size: 24px;
+  letter-spacing: -0.025em;
+}
+
+.library-notice,
+.library-error,
+.material-form-error {
+  border-radius: 14px;
+}
+
+.starting-point-entry,
+.starting-point-choice,
+.portuguese-variety-choice,
+.language-choice,
+.radio-option,
+.checkbox-option {
+  border-radius: var(--shape-tile);
+}
+
+/* ── 8. Overlays ───────────────────────────────────────────────────── */
+.polished-sheet {
+  border-radius: 28px 28px 0 0;
+}
+.sheet-close,
+.modal__close-trigger,
+.teaching-visual-close,
+.app-sheet-close {
+  border-radius: 50%;
+}
+.material-dialog,
+.background-dialog {
+  border-radius: 24px;
+}
+.material-dialog .modal__heading,
+.background-dialog .modal__heading {
+  font-size: 26px;
+  letter-spacing: -0.03em;
+}
+.add-mode-picker {
+  border-radius: 999px;
+}
+.add-mode-picker .add-mode {
+  border-radius: 999px;
+}
+.add-mode-picker .add-mode.active {
+  color: var(--text);
+}
+.file-drop-zone {
+  border-radius: var(--shape-panel);
+}
+.voice-options-panel {
+  border-radius: 22px;
+}
+.voice-session-context-list dt,
+.language-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.language-choice[data-selected] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.word-detail-grid {
+  border-radius: var(--shape-tile);
+}
+@media (min-width: 960px) {
+  .polished-sheet {
+    border-radius: 26px;
+  }
+}
+@media (max-width: 700px) {
+  /* The dialog floats above the bottom edge on a phone, so all four corners round. */
+  .material-dialog {
+    border-radius: 24px;
+  }
+}
+
+/* Tutor feedback: same keys, tiles and close control as every other dialog. */
+.tutor-feedback-dialog {
+  border-radius: 24px;
+}
+.voice-feedback-button,
+.tutor-feedback-close {
+  border-radius: var(--shape-key);
+}
+.tutor-feedback-close {
+  width: 44px;
+  padding: 0;
+  border-color: var(--separator);
+  border-radius: 50%;
+}
+.tutor-feedback .tutor-feedback-primary {
+  padding-inline: 18px;
+  border: 0;
+  border-radius: var(--shape-key);
+  background: var(--coral);
+  background-image: linear-gradient(180deg, #ffffff2e, #ffffff00 58%);
+  color: var(--on-coral);
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 #ffffff61,
+    inset 0 -2px 0 #0000001f,
+    0 8px 18px -10px var(--coral-lo);
+}
+.tutor-feedback .tutor-feedback-primary:active {
+  transform: translateY(1px);
+  background-image: none;
+  box-shadow: inset 0 2px 5px #00000038;
+}
+.tutor-feedback-options label,
+.tutor-feedback-ratings label {
+  border-radius: var(--shape-tile);
+}
+@media (min-width: 701px) {
+  .tutor-tuning > div {
+    border-radius: var(--shape-tile);
+  }
+}
+.tutor-feedback textarea {
+  border-radius: var(--shape-field);
+}
+.tutor-feedback-ratings label:has(input:checked),
+.tutor-feedback-options label:has(input:checked) {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.srs-review-schedule {
+  border-radius: var(--shape-tile);
+}
+.debug-tab .dbg-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.background-dialog .modal__header {
+  padding-inline-start: 0;
+}
+
+/* ── 9. Entry ──────────────────────────────────────────────────────── */
+.login-wrap,
+.loading-wrap,
+.onboarding-wrap {
+  background: var(--bg);
+}
+.login-wrap {
+  position: relative;
+  isolation: isolate;
+}
+/* One spoken phrase across the foot of the page; purely decorative. */
+.login-wrap::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  z-index: -1;
+  bottom: max(28px, 5vh);
+  height: 48px;
+  background: linear-gradient(
+    90deg,
+    var(--surface-tertiary) 0 30%,
+    var(--coral) 46% 54%,
+    var(--surface-tertiary) 70% 100%
+  );
+  -webkit-mask: var(--voice-line) center / 336px 48px repeat-x;
+  mask: var(--voice-line) center / 336px 48px repeat-x;
+  pointer-events: none;
+}
+.onboarding-card > :is(p, h2) {
+  margin-bottom: 14px;
+}
+.onboarding-card > .button {
+  margin-block-start: 4px;
+  margin-inline-end: 8px;
+}
+/* The sign-up card is tall enough to sit on top of the line; drop it there. */
+.login-wrap:has(.language-journey)::after {
+  display: none;
+}
+.login-card,
+.onboarding-card {
+  border-color: var(--separator);
+  border-radius: 28px;
+  box-shadow: var(--shadow);
+  text-align: start;
+}
+.login-card {
+  padding: 36px;
+}
+.login-card .auth-brand {
+  gap: 11px;
+  margin-bottom: 26px;
+}
+.login-card .auth-brand span {
+  font-size: 20px;
+}
+.login-card h1 {
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+}
+.login-card input {
+  border-radius: var(--shape-field);
+  border-color: transparent;
+}
+.login-card input:focus {
+  border-color: transparent;
+}
+.login-card .button {
+  min-height: 50px;
+  border-radius: var(--shape-key);
+}
+.login-card .button--primary {
+  font-size: 16px;
+}
+.login-err,
+.error-msg {
+  font-weight: 600;
+}
+@media (max-width: 700px) {
+  .login-card {
+    padding: 28px 22px;
+    border-radius: 24px;
+  }
+}
+
+/* Sign-up language journey: system keys and tokens instead of fixed hex. */
+.journey-option {
+  border-radius: var(--shape-tile);
+  border-color: var(--border);
+}
+.journey-option[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.journey-option-end {
+  color: var(--accent);
+}
+.journey-actions button {
+  min-height: 50px;
+  border-radius: var(--shape-key);
+  font-weight: 600;
+  transition:
+    transform 140ms var(--ease-key),
+    box-shadow 140ms var(--ease-key);
+}
+.journey-continue {
+  border: 0;
+  background: var(--coral);
+  background-image: linear-gradient(180deg, #ffffff2e, #ffffff00 58%);
+  color: var(--on-coral);
+  box-shadow:
+    inset 0 1px 0 #ffffff61,
+    inset 0 -2px 0 #0000001f,
+    0 8px 18px -10px var(--coral-lo);
+}
+.journey-continue:active:not(:disabled) {
+  transform: translateY(1px);
+  background-image: none;
+  box-shadow: inset 0 2px 5px #00000038;
+}
+.journey-continue:disabled {
+  box-shadow: none;
+}
+.journey-back {
+  box-shadow: 0 1px 0 var(--border);
+}
+.language-journey :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+.journey-pair {
+  border-radius: var(--shape-tile);
+}
+
+/* Experimental Pipecat transport: its plain buttons join the system. The main
+ * button is Start or End depending on state, so it is an ink key, not coral. */
+section[aria-label='Voice conversation'] {
+  flex: 1;
+  width: min(560px, 100%);
+  margin-inline: auto;
+  padding: 28px 20px;
+}
+section[aria-label='Voice conversation'] > h2 {
+  font-family: var(--font-display);
+  font-size: 30px;
+  letter-spacing: -0.03em;
+}
+section[aria-label='Voice conversation'] > button {
+  min-height: 56px;
+  padding-inline: 28px;
+  border: 0;
+  border-radius: var(--shape-key);
+  background: var(--rail);
+  color: var(--rail-text);
+  font-size: 16px;
+  font-weight: 600;
+  box-shadow: var(--console-shadow);
+  cursor: pointer;
+  transition: transform 140ms var(--ease-key);
+}
+section[aria-label='Voice conversation'] > button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+section[aria-label='Voice conversation'] > button:disabled {
+  opacity: 0.5;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+section[aria-label='Voice conversation'] > button[aria-pressed] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow:
+    inset 0 0 0 1px var(--border),
+    0 1px 0 var(--border);
+}
+section[aria-label='Voice conversation'] > button[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+section[aria-label='Voice conversation'] > p[role='alert'] {
+  color: var(--bad);
+  font-weight: 600;
+}
+section[aria-label='Voice conversation'] > p.text-xs {
+  color: var(--muted);
+}
+
+/* ── 10. Motion and system preferences ─────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .button:active,
+  .button[data-pressed='true'] {
+    transform: none;
+  }
+}
+@media (forced-colors: active) {
+  .login-wrap::after {
+    display: none;
+  }
+  /* This layer draws rings and lips with box-shadow, which forced-colors mode
+   * drops. Give every control and container a real border there instead, so
+   * nothing loses its boundary (the talk dome above all). */
+  .button:not(.button--ghost):not(.shell-nav-item),
+  .toggle-button,
+  .tutor-feedback .tutor-feedback-primary,
+  .journey-actions button,
+  section[aria-label='Voice conversation'] > button,
+  .session-target-language,
+  .sidebar-language,
+  .voicectl-mode-btn,
+  .voicectl-end,
+  .voicectl-ptt-btn,
+  .voice-bubble,
+  .voice-typing-dots,
+  .conversation-connection,
+  .voice-tab .voice-controls,
+  .voice-tab .voicectl,
+  :where(.app-shell, [role='dialog'], .login-card) :is(.input, .textarea) {
+    border: 1px solid ButtonBorder;
+  }
+  .app-sidebar {
+    border-inline-end: 1px solid CanvasText;
+  }
+  .mobile-app-header {
+    border-bottom: 1px solid CanvasText;
+  }
+  /* A live microphone must not depend on colour: thicker ring while held. */
+  .voicectl-ptt-btn.held {
+    border: 5px solid Highlight;
+  }
+  .voicectl-ptt-btn.held.cancelling,
+  .voicectl-ptt-btn.unexpected-live {
+    border: 5px dashed CanvasText;
+  }
+  .voicectl-ptt-btn:disabled {
+    border: 1px dashed GrayText;
+  }
+  .shell-nav-item[aria-current='page'],
+  .voicectl-mode-btn[aria-pressed='true'],
+  .voicectl-mode-btn[aria-checked='true'],
+  .voicectl-mode-btn[data-selected='true'],
+  .toggle-button[data-selected='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  /* Level bars and the typing bars are information drawn with backgrounds. */
+  .voicectl-ptt-bar,
+  .voice-typing-dots span {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .voice-avatar {
+    forced-color-adjust: none;
+  }
+}
+
+/* ── 12. Calm screens, firm contrast (r5) ──────────────────────────────
+ * Each screen keeps one job. Redundant captions and placeholders are
+ * removed from view; nothing a learner acts on is removed. Text that reads
+ * as data is ink, not grey. */
+
+/* Fields and menus carry a boundary you can see (3:1 against paper). */
+
+.language-search {
+  border-color: color-mix(in srgb, var(--foreground) 46%, var(--surface));
+}
+
+/* Navigation: the current page is unmistakable, the others are readable. */
+.shell-nav-item {
+  font-weight: 600;
+}
+.shell-nav-item[aria-current='page'] {
+  color: var(--rail-text);
+  font-weight: 700;
+}
+.library-tabs > button {
+  color: var(--muted);
+  font-weight: 600;
+}
+.library-tabs > button[aria-selected='true'] {
+  color: var(--text);
+  font-weight: 700;
+}
+
+/* Options menu: a titled list, not a paragraph. */
+.voice-options-panel {
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+.voice-session-context-list > div {
+  padding-block: 10px;
+  border-top: 1px solid var(--separator);
+}
+.voice-session-context-list dd {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Library and language sheet: the heading already says it. */
+
+.language-picker-intro {
+  display: none;
+}

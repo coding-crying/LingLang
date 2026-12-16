@@ -220,6 +220,7 @@ agents/src/verification/test_*.ts
 !/MEMORY.md
 !/.md old/**
 !/IMPLEMENTATION_STATUS.md
+!/PIPECAT_MIGRATION.md
 !/AGENTS.md
 # Re-include the project /docs tree (the bare `docs` rule above is for the
 # vendored SDK's typedoc output; git won't descend into an ignored dir, so
@@ -267,4 +268,11 @@ agents/package-lock.json
 # values, not the env file itself, so match broadly on purpose.
 .env*
 !.env.example
+!.env.home.example
 *.env
+
+# Pipecat voice service virtualenv
+voice-py/.venv/
+voice-py/.env.local
+voice-py/__pycache__/
+**/__pycache__/

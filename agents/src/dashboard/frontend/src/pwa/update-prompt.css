@@ -1,0 +1,31 @@
+.update-prompt {
+  position: fixed;
+  top: max(8px, env(safe-area-inset-top));
+  left: 16px;
+  right: 16px;
+  width: fit-content;
+  margin-inline: auto;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 6px 6px 16px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+  border-radius: 999px;
+  background: var(--surface, #1b1c22);
+  color: var(--surface-foreground, #f2f2f4);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.update-prompt button {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent, #7c8cff);
+  color: var(--accent-foreground, #fff);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}

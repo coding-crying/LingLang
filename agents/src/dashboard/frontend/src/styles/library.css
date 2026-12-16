@@ -1,0 +1,593 @@
+/* SPDX-License-Identifier: Apache-2.0
+ *
+ * Library › Materials: the in-practice hero, the toolbar and material cards.
+ * Every material gets a generated cover: a tinted ground keyed to its kind and
+ * a row of voice bars derived from its title (LibraryTab's MaterialCover).
+ */
+
+/* ── Generated cover ───────────────────────────────────────────────── */
+.mat-cover {
+  --k: var(--muted);
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  min-height: 132px;
+  padding: 12px 14px;
+  overflow: hidden;
+  background: linear-gradient(
+    155deg,
+    color-mix(in srgb, var(--k) 12%, var(--surface)),
+    color-mix(in srgb, var(--k) 30%, var(--surface))
+  );
+  color: color-mix(in srgb, var(--k) 78%, var(--text));
+}
+.mat-kind-textbook {
+  --k: var(--good);
+}
+.mat-kind-youtube,
+.mat-kind-movie {
+  --k: var(--coral-lo);
+}
+.mat-kind-audio {
+  --k: var(--teal);
+}
+.mat-kind-text {
+  --k: var(--amber-foreground);
+}
+.mat-cover-bars {
+  position: absolute;
+  inset: 16px 14px 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+}
+.mat-cover-bars > span {
+  flex: 1 1 0;
+  max-width: 5px;
+  height: calc(var(--h) * 100%);
+  border-radius: 3px;
+  background: var(--k);
+  opacity: 0.5;
+}
+.mat-cover-kind {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+.mat-cover-active {
+  position: absolute;
+  top: 10px;
+  inset-inline-end: 10px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--good);
+  color: var(--surface);
+}
+
+/* ── In practice: the hero ─────────────────────────────────────────── */
+.lib-hero {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 22px;
+  margin: 4px 0 30px;
+  padding: 14px 22px 14px 14px;
+  border-radius: var(--shape-panel);
+  background: var(--surface);
+  box-shadow:
+    inset 0 0 0 1px var(--separator),
+    var(--shadow);
+  animation: llRise var(--dur-slow) var(--ease-out) both;
+}
+.lib-hero .mat-cover {
+  min-height: 108px;
+  border-radius: var(--shape-tile);
+}
+.lib-hero-copy {
+  min-width: 0;
+}
+.lib-hero-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 6px;
+  color: var(--good);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.lib-hero-label::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.lib-hero-copy h2 {
+  font-family: var(--font-display);
+  font-size: clamp(20px, 2.2vw, 26px);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.lib-hero-meta {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+.lib-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+}
+.lib-ring svg {
+  position: absolute;
+  inset: 0;
+}
+.lib-ring circle {
+  fill: none;
+  stroke-width: 6;
+}
+.lib-ring-track {
+  stroke: var(--surface-tertiary);
+}
+.lib-ring-value {
+  stroke: var(--good);
+  stroke-linecap: round;
+  transition: stroke-dasharray var(--dur-slow) var(--ease-out);
+}
+.lib-ring > span {
+  position: relative;
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Toolbar: title, one search-and-filter field, layout switch ────── */
+.lib-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.lib-toolbar > h2 {
+  flex: 0 0 auto;
+  margin-inline-end: auto;
+  font-size: 17px;
+  font-weight: 700;
+}
+.library-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 380px;
+  min-width: 0;
+  height: 46px;
+  padding: 0 4px 0 14px;
+  border-radius: var(--shape-key);
+  background: var(--field-background);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--text);
+  transition: box-shadow var(--dur-fast) ease;
+}
+.library-search:focus-within {
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+.library-search > svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+.library-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+}
+.library-search input::placeholder {
+  color: var(--field-placeholder);
+}
+.library-search .button {
+  flex: 0 0 auto;
+  border-radius: 50%;
+  box-shadow: none;
+}
+.filter-button {
+  position: relative;
+  color: var(--text);
+}
+.filter-button.has-filters {
+  background: var(--accent-soft);
+  color: var(--accent-soft-foreground);
+}
+.filter-count {
+  position: absolute;
+  top: -2px;
+  inset-inline-end: -2px;
+  display: grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.material-layout-toggle {
+  position: relative;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 40px;
+  flex: 0 0 auto;
+  padding: 3px;
+  border-radius: var(--shape-key);
+  background: var(--surface-tertiary);
+  isolation: isolate;
+}
+.material-layout-toggle::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: 3px;
+  inset-inline-start: 3px;
+  width: 40px;
+  border-radius: var(--shape-key);
+  background: var(--surface);
+  box-shadow: 0 1px 2px #16171d2e;
+  transition: translate var(--dur-base) var(--ease-spring);
+}
+.material-layout-toggle[data-layout='list']::before {
+  translate: 100% 0;
+}
+[dir='rtl'] .material-layout-toggle[data-layout='list']::before {
+  translate: -100% 0;
+}
+.material-layout-toggle .button {
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  border-radius: var(--shape-key);
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+}
+.material-layout-toggle .button[aria-pressed='true'] {
+  color: var(--text);
+}
+
+/* ── Cards ─────────────────────────────────────────────────────────── */
+.material-collection.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 18px;
+}
+.material-collection.list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.material-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--shape-panel);
+  background: var(--surface);
+  box-shadow:
+    inset 0 0 0 1px var(--separator),
+    0 1px 0 var(--separator);
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  overflow: hidden;
+  cursor: pointer;
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
+  animation: llRise var(--dur-slow) var(--ease-out) both;
+}
+.material-collection > :nth-child(2) {
+  animation-delay: 40ms;
+}
+.material-collection > :nth-child(3) {
+  animation-delay: 80ms;
+}
+.material-collection > :nth-child(4) {
+  animation-delay: 120ms;
+}
+.material-collection > :nth-child(5) {
+  animation-delay: 160ms;
+}
+.material-collection > :nth-child(n + 6) {
+  animation-delay: 200ms;
+}
+@media (hover: hover) {
+  .material-item:hover {
+    transform: translateY(-3px);
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      var(--shadow);
+  }
+}
+.material-item:active {
+  transform: scale(0.99);
+}
+.material-item.is-active::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px var(--good);
+  pointer-events: none;
+}
+.material-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 16px 16px;
+}
+.material-item h3 {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.material-item p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.material-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.material-status .status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.material-status.active {
+  color: var(--good);
+}
+.material-status.active .status-dot {
+  background: var(--good);
+}
+.material-status.status-failed {
+  color: var(--bad);
+}
+.material-status.status-ingesting,
+.material-status.status-uploaded {
+  color: var(--amber-foreground);
+}
+.material-item progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-top: 6px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-tertiary);
+  overflow: hidden;
+}
+.material-item progress::-webkit-progress-bar {
+  background: var(--surface-tertiary);
+}
+.material-item progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--good);
+}
+.material-item progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: var(--good);
+}
+.material-item-arrow {
+  display: none;
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+/* List layout: a compact row with a square cover. */
+.list .material-item {
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px 10px 10px;
+  border-radius: var(--shape-tile);
+}
+.list .mat-cover {
+  flex: 0 0 56px;
+  width: 56px;
+  min-height: 56px;
+  height: 56px;
+  padding: 0;
+  border-radius: 12px;
+}
+.list .mat-cover-bars {
+  inset: 14px 11px;
+  gap: 2px;
+}
+/* A 56px tile has room for a few bars, not the whole print. */
+.list .mat-cover-bars > span:nth-child(n + 8) {
+  display: none;
+}
+.list .mat-cover-kind,
+.material-course-lessons .mat-cover-kind {
+  display: none;
+}
+.list .mat-cover-active {
+  top: 3px;
+  inset-inline-end: 3px;
+  width: 18px;
+  height: 18px;
+}
+.list .material-item-body {
+  flex: 1 1 auto;
+  gap: 2px;
+  padding: 0;
+}
+.list .material-item h3 {
+  font-size: 15px;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+.list .material-item progress {
+  max-width: 220px;
+}
+.list .material-item-arrow {
+  display: block;
+}
+.materials-count {
+  margin: 20px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+/* Skeletons match the cards they stand in for. */
+.material-skeletons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 18px;
+}
+.material-skeletons > div {
+  height: 252px;
+  border-radius: var(--shape-panel);
+  background:
+    linear-gradient(var(--surface-tertiary), var(--surface-tertiary)) 0 0 / 100% 132px no-repeat,
+    linear-gradient(var(--surface-tertiary), var(--surface-tertiary)) 16px 150px / 62% 16px no-repeat,
+    linear-gradient(var(--surface-tertiary), var(--surface-tertiary)) 16px 178px / 38% 12px no-repeat,
+    var(--surface);
+  box-shadow: inset 0 0 0 1px var(--separator);
+  animation: llShimmer 1.4s ease-in-out infinite;
+}
+
+@media (max-width: 760px) {
+  .lib-hero {
+    grid-template-columns: 84px minmax(0, 1fr) auto;
+    gap: 12px 14px;
+    padding: 12px;
+  }
+  .lib-hero .mat-cover {
+    min-height: 84px;
+    padding: 8px;
+  }
+  .lib-hero .mat-cover-bars {
+    inset: 16px 10px;
+  }
+  .lib-hero .mat-cover-kind {
+    display: none;
+  }
+  .lib-hero-copy h2 {
+    font-size: 19px;
+  }
+  .lib-hero-meta {
+    margin-top: 4px;
+    font-size: 13px;
+  }
+  .lib-hero .lib-ring {
+    width: 52px;
+    height: 52px;
+  }
+  .lib-hero .lib-ring svg {
+    width: 52px;
+    height: 52px;
+  }
+  .lib-hero > .button {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+  .lib-toolbar {
+    flex-wrap: wrap;
+  }
+  .lib-toolbar > h2 {
+    flex-basis: 100%;
+  }
+  .library-search {
+    flex: 1 1 0;
+  }
+  .library-search input {
+    font-size: 16px;
+  }
+  .material-collection.grid,
+  .material-skeletons {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .material-collection.grid .mat-cover {
+    min-height: 96px;
+  }
+  .material-collection.grid .material-item-body {
+    padding: 12px;
+  }
+  .material-collection.grid .material-item h3 {
+    font-size: 15px;
+  }
+}
+@media (pointer: coarse) {
+  .material-layout-toggle {
+    grid-auto-columns: 44px;
+  }
+  .material-layout-toggle::before {
+    width: 44px;
+  }
+  .material-layout-toggle .button {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+  .library-search .button {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+  .library-search {
+    height: 52px;
+  }
+}
+@media (forced-colors: active) {
+  .material-item,
+  .lib-hero,
+  .library-search,
+  .material-layout-toggle {
+    border: 1px solid ButtonBorder;
+  }
+  .material-layout-toggle .button[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .mat-cover-bars > span {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}

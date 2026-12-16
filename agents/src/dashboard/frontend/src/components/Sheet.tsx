@@ -10,9 +10,9 @@
  * `children`; AppShell is responsible for dispatching on `activeSheet.kind`
  * to pick which content to render.
  */
-
-import type { ReactNode } from 'react';
 import { Drawer } from '@heroui/react';
+import { X } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { useAppState } from '../state/AppState';
 
 interface SheetProps {
@@ -25,8 +25,27 @@ export default function Sheet({ children }: SheetProps) {
   return (
     <Drawer.Backdrop isOpen={activeSheet !== null} onOpenChange={(open) => !open && closeSheet()}>
       <Drawer.Content placement="bottom">
-        <Drawer.Dialog>
+        <Drawer.Dialog
+          aria-label={
+            activeSheet?.kind === 'language'
+              ? 'Choose language'
+              : activeSheet?.kind === 'wordDetail'
+                ? 'Word details'
+                : activeSheet?.kind === 'chunkBrowser'
+                  ? 'Browse material'
+                  : 'Learning plan'
+          }
+          className={`polished-sheet ${activeSheet?.kind === 'language' ? 'language-discovery-dialog' : ''}`}
+        >
           <Drawer.Handle />
+          <button
+            type="button"
+            className="sheet-close"
+            aria-label="Close panel"
+            onClick={closeSheet}
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
           <Drawer.Body>{children}</Drawer.Body>
         </Drawer.Dialog>
       </Drawer.Content>

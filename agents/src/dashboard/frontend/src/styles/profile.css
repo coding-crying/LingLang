@@ -1,0 +1,525 @@
+/* SPDX-License-Identifier: Apache-2.0
+ *
+ * Profile: who you are in one line, your three numbers as the hero, then
+ * settings. Settings are a two-pane view on wide screens and one sub-screen
+ * per group on phones. The groups are still <details> elements (drafts stay
+ * mounted while closed); only where they are drawn changes.
+ */
+
+/* The tab is a flex column that scrolls: its sections must keep their own
+ * height instead of shrinking into each other. */
+.profile-tab > * {
+  flex-shrink: 0;
+}
+
+/* ── Identity line ─────────────────────────────────────────────────── */
+.profile-overview {
+  min-width: 0;
+}
+.profile-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+}
+.profile-identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.profile-avatar {
+  box-shadow: inset 0 0 0 1px var(--rail-border);
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--rail);
+  color: var(--rail-text);
+  font-family: var(--font-display);
+  font-size: 21px;
+  font-weight: 700;
+}
+.profile-identity-copy {
+  min-width: 0;
+}
+.profile-identity h1 {
+  font-family: var(--font-display);
+  font-size: clamp(24px, 3vw, 30px);
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+.profile-course {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 14px;
+  border-radius: var(--shape-key);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--separator);
+}
+.profile-course-label {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.profile-course-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+}
+.profile-course-name strong {
+  font-weight: 700;
+}
+.profile-flag {
+  font-size: 20px;
+  line-height: 1;
+}
+.profile-course .profile-beta {
+  padding: 1px 8px;
+  font-size: 11.5px;
+}
+
+/* ── The three numbers ─────────────────────────────────────────────── */
+.profile-progress {
+  min-width: 0;
+}
+.profile-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin: 0;
+}
+.profile-stat {
+  --tint: var(--surface-secondary);
+  --ink: var(--muted);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'value icon'
+    'label label';
+  align-items: start;
+  gap: 10px 12px;
+  min-width: 0;
+  padding: 22px 22px 20px;
+  border-radius: var(--shape-panel);
+  background: linear-gradient(160deg, var(--tint), var(--surface) 78%);
+  box-shadow:
+    inset 0 0 0 1px var(--separator),
+    0 1px 0 var(--separator);
+  animation: llRise var(--dur-slow) var(--ease-out) both;
+}
+.profile-stat:nth-child(2) {
+  animation-delay: 70ms;
+}
+.profile-stat:nth-child(3) {
+  animation-delay: 140ms;
+}
+.profile-stat:has(.profile-stat-icon--streak) {
+  --tint: var(--amber-soft);
+  --ink: var(--amber-foreground);
+}
+.profile-stat:has(.profile-stat-icon--words) {
+  --tint: var(--good-soft);
+  --ink: var(--good);
+}
+.profile-stat:has(.profile-stat-icon--talk) {
+  --tint: var(--teal-soft);
+  --ink: var(--teal);
+}
+.profile-stat-icon {
+  grid-area: icon;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--separator);
+  color: var(--ink);
+}
+.profile-stat dd {
+  grid-area: value;
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: clamp(40px, 5.2vw, 60px);
+  font-weight: 700;
+  line-height: 0.95;
+  letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums;
+}
+.profile-stat dt {
+  grid-area: label;
+  color: var(--text);
+  font-size: 14.5px;
+  font-weight: 600;
+}
+/* The note only speaks when progress is loading or unavailable. */
+.profile-progress-note {
+  margin: 12px 2px 0;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+.profile-progress-note:not([role='status']) {
+  display: none;
+}
+
+/* ── Account details: one quiet line ───────────────────────────────── */
+.profile-details {
+  min-width: 0;
+}
+.profile-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  color: var(--text);
+  font-size: 13.5px;
+}
+.profile-email {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin: 0;
+}
+.profile-email svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.profile-email span {
+  overflow-wrap: anywhere;
+}
+.profile-facts {
+  display: contents;
+}
+.profile-facts > div {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.profile-facts dt {
+  color: var(--muted);
+}
+.profile-facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+/* ── Install nudge: one row ────────────────────────────────────────── */
+.install-app-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: var(--shape-tile);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--separator);
+}
+.install-app-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--surface-secondary);
+  color: var(--text);
+}
+.install-app-copy {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.install-app-copy strong {
+  flex: 0 0 100%;
+  font-size: 15px;
+  font-weight: 700;
+}
+.install-app-copy > span:not(.install-app-actions) {
+  flex: 1 1 240px;
+  color: var(--muted);
+}
+.install-app-inline-icon {
+  display: inline;
+  vertical-align: -2px;
+}
+.install-app-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+
+/* ── Settings ──────────────────────────────────────────────────────── */
+.profile-settings-list {
+  position: relative;
+  border-radius: var(--shape-panel);
+  background: var(--surface);
+  box-shadow:
+    inset 0 0 0 1px var(--separator),
+    0 1px 0 var(--separator);
+}
+.settings-section > summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 64px;
+  padding: 10px 16px;
+  list-style: none;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease;
+}
+.settings-section > summary::-webkit-details-marker {
+  display: none;
+}
+.settings-section-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--surface-secondary);
+  color: var(--text);
+}
+.settings-section-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+.settings-section-copy strong {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-section-copy > span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-section-chevron {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+[dir='rtl'] .settings-section-chevron {
+  rotate: 180deg;
+}
+.providers-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: var(--shape-key);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.profile-backend-options .toggle-button {
+  gap: 7px;
+}
+.profile-account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 4px;
+}
+.profile-account h2 {
+  font-size: 15.5px;
+  font-weight: 700;
+}
+.profile-account button {
+  min-height: 44px;
+}
+
+/* Wide screens: two panes. The group list is the left column (each summary
+ * is positioned into it); the open group's content is the right column. */
+@media (min-width: 960px) {
+  .profile-settings-list {
+    --pane: 336px;
+    min-height: calc(4 * 68px + 16px);
+    padding-inline-start: var(--pane);
+  }
+  .profile-settings-list::before {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: var(--pane);
+    width: 1px;
+    background: var(--separator);
+  }
+  .settings-section > summary {
+    position: absolute;
+    inset-inline-start: 8px;
+    top: calc(8px + var(--i, 0) * 68px);
+    width: calc(var(--pane) - 16px);
+    height: 64px;
+    border-radius: 16px;
+  }
+  .settings-section:nth-child(2) {
+    --i: 1;
+  }
+  .settings-section:nth-child(3) {
+    --i: 2;
+  }
+  .settings-section:nth-child(4) {
+    --i: 3;
+  }
+  .settings-section > summary:hover {
+    background: var(--surface-secondary);
+  }
+  .settings-section[open] > summary {
+    background: var(--surface-secondary);
+    box-shadow: inset 0 0 0 1px var(--separator);
+  }
+  .settings-section[open] .settings-section-icon {
+    background: var(--rail);
+    color: var(--rail-text);
+  }
+  .settings-section-body {
+    padding: 22px 28px 26px;
+    animation: llFadeIn var(--dur-base) ease both;
+  }
+}
+
+/* Narrower screens: a list of groups; opening one makes it the screen. Its
+ * heading row becomes the way back. */
+@media (max-width: 959.98px) {
+  .settings-section + .settings-section {
+    border-top: 1px solid var(--separator);
+  }
+  .settings-section:not([open]) .settings-section-copy > span {
+    display: none;
+  }
+  .profile-tab:has(.settings-section[open]) > :not(.profile-settings-list) {
+    display: none;
+  }
+  .profile-settings-list:has(.settings-section[open]) {
+    background: none;
+    box-shadow: none;
+  }
+  .profile-settings-list:has(.settings-section[open]) > .settings-section:not([open]) {
+    display: none;
+  }
+  .settings-section[open] {
+    border-top: 0;
+    animation: llPush var(--dur-base) var(--ease-out) both;
+  }
+  .settings-section[open] > summary {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    gap: 6px;
+    min-height: 56px;
+    margin-inline: -4px;
+    padding: 6px 4px;
+    background: var(--background);
+  }
+  .settings-section[open] .settings-section-icon {
+    display: none;
+  }
+  .settings-section[open] .settings-section-chevron {
+    order: -1;
+    width: 44px;
+    height: 44px;
+    padding: 12px;
+    border-radius: 50%;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--separator);
+    color: var(--text);
+    rotate: 180deg;
+  }
+  [dir='rtl'] .settings-section[open] .settings-section-chevron {
+    rotate: 0deg;
+  }
+  .settings-section[open] .settings-section-copy > span {
+    white-space: normal;
+  }
+  .settings-section[open] .settings-section-copy strong {
+    font-family: var(--font-display);
+    font-size: 22px;
+    letter-spacing: -0.02em;
+  }
+  .settings-section[open] > .settings-section-body {
+    padding: 4px 0 20px;
+  }
+}
+@keyframes llPush {
+  from {
+    opacity: 0;
+    translate: 28px 0;
+  }
+}
+
+@media (max-width: 700px) {
+  .profile-hero {
+    gap: 10px;
+  }
+  .profile-avatar {
+    width: 42px;
+    height: 42px;
+    font-size: 18px;
+  }
+  .profile-stats {
+    gap: 8px;
+  }
+  .profile-stat {
+    container-type: inline-size;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'value'
+      'label';
+    gap: 8px;
+    padding: 16px 12px 14px;
+  }
+  .profile-stat-icon {
+    display: none;
+  }
+  .profile-stat dd {
+    font-size: clamp(24px, 27cqi, 40px);
+    white-space: nowrap;
+  }
+  .profile-stat dt {
+    font-size: 12.5px;
+    line-height: 1.3;
+  }
+  .install-app-actions {
+    margin-inline-start: 0;
+  }
+}
+@media (forced-colors: active) {
+  .profile-stat,
+  .profile-settings-list,
+  .install-app-card,
+  .profile-course {
+    border: 1px solid ButtonBorder;
+  }
+  .settings-section[open] > summary {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

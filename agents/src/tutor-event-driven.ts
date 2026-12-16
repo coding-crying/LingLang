@@ -23,8 +23,155 @@
  * - Timer tick (30s) when signals pending
  * - After processor SRS updates
  */
-
+import {
+  type JobContext,
+  type JobProcess,
+  WorkerOptions,
+  cli,
+  defineAgent,
+  voice,
+} from '@livekit/agents';
+import { independentSpeechSupported } from './config/language-catalog.js';
+import { llm } from '@livekit/agents';
+import * as openai from '@livekit/agents-plugin-openai';
+import * as silero from '@livekit/agents-plugin-silero';
 import * as dotenv from 'dotenv';
+import { eq } from 'drizzle-orm';
+import { callLanguagesFromMetadata } from './shared/call-languages.js';
+import { isSameLanguagePair } from './lib/language-selection.js';
+import { qwenRealtimeToolsEnabled } from './llm/qwen-realtime.js';
+import {
+  LanguageCandidateLedger,
+  LanguageSwitchGate,
+  buildLanguageConfirmationNote,
+  buildLanguageSwitchedNote,
+  commitTargetLanguage,
+  createConfirmLanguageSwitchTool,
+  createSetTargetLanguageTool,
+  routeLanguageTrigger,
+  type LanguageApplyResult,
+  type SetTargetLanguageDeps,
+} from './lib/language-switch.js';
+import { CallPresence } from './lib/call-presence.js';
+import { DEMO_PRODUCT_KNOWLEDGE, PRODUCT_KNOWLEDGE } from './config/prompts/product-knowledge.js';
+import {
+  LearnerSpeechWindow,
+  REMEMBER_PREFERENCE_RULE,
+  createRememberPreferenceTool,
+  buildOpeningCue,
+  formatPriorSessionHint,
+  readStartupSessionMemory,
+} from './lib/session-memory.js';
+import { spawn } from 'node:child_process';
+import { rename, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as z from 'zod';
+import {
+  REALTIME_MODE_NAMES,
+  SESSION_FALLBACK_LANGUAGE,
+  getLanguageConfig,
+  isRealtimeOnlyLanguage,
+  nativeLanguageName,
+  resolveLanguageConfig,
+  resolveSessionLanguage,
+  withPortugueseVariety,
+} from './config/languages.js';
+import {
+  PLATFORM_KNOWLEDGE,
+  buildCoachNote,
+  buildInstructions,
+  buildOnboardingInstructions,
+} from './config/prompts/base.js';
+import type { PromptContext } from './config/prompts/base.js';
+import { PLANNER_SYSTEM_PROMPT, buildPlannerPrompt } from './config/prompts/supervisor.js';
+import { REALTIME_VOICES, resolveVoice } from './config/voices.js';
+import { TeachingVisuals } from './shared/teaching-visual.js';
+import { ChatCards, type ChatCard } from './shared/chat-cards.js';
+import { buildOpeningInput, buildWelcomeCard } from './config/prompts/first-session.js';
+import { SessionRecap, computeNextSessionHint } from './lib/session-recap.js';
+import { createSettingsTools, displayValue, SETTINGS_TOOLS_RULE, type SettingsPatch } from './tools/settings-tools.js';
+import { configureVisualToolAudio } from './lib/visual-tool-audio.js';
+import { createTeachingVisualTool, lookupTeachingImage } from './tools/teaching-visual-tool.js';
+import { portugueseVarietyStore } from './lib/portuguese-variety.js';
+import { languagePreferencesFromMetadata } from './shared/portuguese-variety.js';
+import { db } from './db/index.js';
+import { users } from './db/schema.js';
+import {
+  COACH_TOOL_INSTRUCTIONS,
+  CoachContext,
+  createCoachContextTool,
+} from './lib/coach-context.js';
+import { ContextManager } from './lib/context.js';
+import type { ConversationEvent } from './lib/conversation-archive.js';
+import { createConversationArchive } from './lib/conversation-store.js';
+import { recomputeActiveChunkCoverage, skipActiveChunk } from './lib/curriculum.js';
+import { buildEvidencePacket, evidenceMode } from './lib/evidence/runtime.js';
+import { runShadow } from './lib/evidence/service.js';
+import { type SessionMode, buildFrontierInfo, offeredWords } from './lib/frontier.js';
+import {
+  MAX_THROTTLE_NOTCHES,
+  buildMixLine,
+  computeTargetShare,
+  detectLanguageUsePreference,
+  findForeignScriptChar,
+  measureTargetShare,
+  targetShareForLevel,
+} from './lib/language-mix.js';
+import { invalidateLearnerView, readLearnerView } from './lib/learner-view.js';
+import { readPlannerGoalContext } from './lib/planner-goal-context.js';
+import { buildSrsOutcomes, createSrsSelection, selectionForPayload, srsInsightsEnabled, setSrsInsightsSessionEnabled } from './lib/srs-insights.js';
+import { sessionFeaturesFromMetadata } from './shared/early-access.js';
+import type { SrsSelection } from './shared/srs-insights.js';
+import { lexicalCeiling } from './lib/lexical-grounding.js';
+import { measureReplyCoverage } from './lib/lexical-lint.js';
+import { CoverageTally } from './lib/target-coverage.js';
+import { llmEvents } from './lib/llm-events.js';
+import { recordErrorObservations, recordUtterance } from './lib/memory.js';
+import { profileIdentity, resolveConversationRoute } from './lib/model-prompts/profile.js';
+import { readProfile } from './lib/model-prompts/store.js';
+import {
+  buildOnboardingContext,
+  completeOnboarding,
+  getOnboardingLadder,
+  getOnboardingState,
+  saveOnboardingData,
+} from './lib/onboarding.js';
+import { parseSupervisorPersona } from './lib/persona-policy.js';
+import { readPersona } from './lib/persona.js';
+import { RealtimeIndependentStt } from './lib/realtime-independent-stt.js';
+import { ProvisionalCaptions } from './lib/provisional-captions.js';
+import { RealtimePttEnd } from './lib/realtime-ptt-end.js';
+import { assessRealtimeTranscript } from './lib/realtime-transcript-guard.js';
+import { RealtimeUtteranceTracker } from './lib/realtime-utterances.js';
+import { trackLearnerCapture } from './lib/capture-stats.js';
+import type { SessionCaptureStats, SummaryTurn } from './lib/session-summary.js';
+import { annotateCanonicalAudioTurn, buildGroundedSessionSummary } from './lib/session-summary.js';
+import { StrayGenerationGuard } from './lib/stray-generation-guard.js';
+import { emitEvent, getSessionId, setSessionId } from './lib/trace.js';
+import { TranscriptDeduplicator } from './lib/transcript-deduplicator.js';
+import { buildLearnerPromptContext, formatRecentErrors, formatTeachingContext, resolveTeachingContext } from './lib/tutor-prompt-context.js';
+import { loadCourseExposureContext } from './lib/course-research-context.js';
+import { CourseResearchContextRefresh } from './lib/course-research-context-refresh.js';
+import { UserAudioTap } from './lib/user-audio-tap.js';
+import { resolveAnalysisEndpoint } from './llm/analysis-endpoint.js';
+import { postPlannerCompletion, plannerFailureDisposition } from './llm/planner-request.js';
+import { defaultProviderPauseMs, formatProviderFailure } from './llm/provider-failure.js';
+import { BackgroundTasks } from './lib/background-tasks.js';
+import { saveAudioSpan } from './lib/call-audio.js';
+import type { AudioSpanMeta } from './lib/call-audio.js';
+import {
+  GemmaAudioSTT,
+  audioPayloadRegistry,
+  registerUserAudioSpan,
+  setAudioTranscript,
+} from './stt/gemma-audio-stt.js';
+import { getQwen3ASRTimeoutMs, transcribeAudioWithQwen3ASR } from './stt/qwen3-asr-client.js';
+import { contentTools } from './tools/content-tools.js';
+import { dbTools } from './tools/db-tools.js';
+import { runProcessor, transcribeAudioWithLocalLLM } from './tools/supervisor-functions.js';
+
 // override:true ensures .env.local always wins over inherited shell env —
 // otherwise a stray SERVICE_MODE=cloud from a parent shell silently pins us
 // to the cloud stack and the local gemma-audio path never runs.
@@ -33,51 +180,9 @@ const _envMode = process.env.SERVICE_MODE || 'local';
 const _envTts = process.env.TTS_MODE || 'local';
 const _envLlm = process.env.LOCAL_LLM_URL || 'unset';
 const _envLlmModel = process.env.LOCAL_LLM_MODEL || 'unset';
-console.log(`[ENV] SERVICE_MODE=${_envMode} TTS_MODE=${_envTts} LLM_URL=${_envLlm} LLM_MODEL=${_envLlmModel} (dotenv loaded ${_dotenvResult.parsed ? Object.keys(_dotenvResult.parsed).length : 0} vars${_dotenvResult.error ? `, error: ${_dotenvResult.error.message}` : ''})`);
-
-import {
-  type JobContext,
-  type JobProcess,
-  WorkerOptions,
-  cli,
-  defineAgent,
-  voice
-} from '@livekit/agents';
-import * as openai from '@livekit/agents-plugin-openai';
-import * as silero from '@livekit/agents-plugin-silero';
-import { llm } from '@livekit/agents';
-import * as z from 'zod';
-import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { writeFile, rename } from 'node:fs/promises';
-import http from 'node:http';
-
-import { runProcessor, transcribeAudioWithLocalLLM } from './tools/supervisor-functions.js';
-import { transcribeAudioWithQwen3ASR } from './stt/qwen3-asr-client.js';
-import { resolveAnalysisEndpoint } from './llm/analysis-endpoint.js';
-import { resolveVoice } from './config/voices.js';
-import { readPersona } from './lib/persona.js';
-import { dbTools } from './tools/db-tools.js';
-import { contentTools } from './tools/content-tools.js';
-import { ContextManager } from './lib/context.js';
-import { audioPayloadRegistry, setAudioTranscript, GemmaAudioSTT } from './stt/gemma-audio-stt.js';
-import { getLanguageConfig, nativeLanguageName, LANGUAGES, resolveLanguageConfig, resolveSessionLanguage, isRealtimeOnlyLanguage, REALTIME_MODE_NAMES, SESSION_FALLBACK_LANGUAGE } from './config/languages.js';
-import { buildInstructions, buildCoachNote, buildOnboardingInstructions, PLATFORM_KNOWLEDGE } from './config/prompts/base.js';
-import type { PromptContext } from './config/prompts/base.js';
-import { computeTargetShare, buildMixLine, measureTargetShare, targetShareForLevel, MAX_THROTTLE_NOTCHES, findForeignScriptChar } from './lib/language-mix.js';
-import { PLANNER_SYSTEM_PROMPT, buildPlannerPrompt } from './config/prompts/supervisor.js';
-import { readLearnerView, invalidateLearnerView, formatWordList } from './lib/learner-view.js';
-import { measureReplyOov } from './lib/lexical-lint.js';
-import { buildFrontierInfo, type SessionMode } from './lib/frontier.js';
-import { db } from './db/index.js';
-import { users } from './db/schema.js';
-import { eq } from 'drizzle-orm';
-import { emitEvent, setSessionId, getSessionId } from './lib/trace.js';
-import { recordUtterance, recordErrorObservations } from './lib/memory.js';
-import { recomputeActiveChunkCoverage, skipActiveChunk } from './lib/curriculum.js';
-import { llmEvents } from './lib/llm-events.js';
-import { getOnboardingState, saveOnboardingData, completeOnboarding, buildOnboardingContext, getOnboardingLadder } from './lib/onboarding.js';
+console.log(
+  `[ENV] SERVICE_MODE=${_envMode} TTS_MODE=${_envTts} LLM_URL=${_envLlm} LLM_MODEL=${_envLlmModel} (dotenv loaded ${_dotenvResult.parsed ? Object.keys(_dotenvResult.parsed).length : 0} vars${_dotenvResult.error ? `, error: ${_dotenvResult.error.message}` : ''})`,
+);
 
 // ============================================================================
 // CONVERSATION HISTORY (for context)
@@ -91,7 +196,7 @@ import { getOnboardingState, saveOnboardingData, completeOnboarding, buildOnboar
  */
 interface AudioAttachment {
   audioId: string;
-  audioUri: string;       // data:audio/wav;base64,...
+  audioUri: string; // data:audio/wav;base64,...
   durationSec: number;
 }
 
@@ -99,11 +204,12 @@ interface ConversationTurn {
   role: 'user' | 'assistant';
   content: string;
   timestamp: number;
-  audio?: AudioAttachment;  // present on user turns that came in as native audio
+  audio?: AudioAttachment; // present on user turns that came in as native audio
 }
 
 class ConversationHistory {
   private turns: ConversationTurn[] = [];
+  private canonicalTurns: SummaryTurn[] = [];
   private maxTurns = 5; // Planner maintains a running summary for older context
 
   /**
@@ -119,11 +225,15 @@ class ConversationHistory {
 
   addUserTurn(content: string, audio?: AudioAttachment) {
     this.turns.push({ role: 'user', content, timestamp: Date.now(), audio });
+    this.canonicalTurns.push(
+      audio ? { role: 'user', content, audioId: audio.audioId } : { role: 'user', content },
+    );
     this.trim();
   }
 
   addAssistantTurn(content: string) {
     this.turns.push({ role: 'assistant', content, timestamp: Date.now() });
+    this.canonicalTurns.push({ role: 'assistant', content });
     this.trim();
   }
 
@@ -135,8 +245,24 @@ class ConversationHistory {
 
   getContext(): string {
     return this.turns
-      .map(t => `${t.role === 'user' ? 'User' : 'Tutor'}: ${t.content}`)
+      .map((t) => `${t.role === 'user' ? 'User' : 'Tutor'}: ${t.content}`)
       .join('\n');
+  }
+
+  getEvidenceTurns(): { role: 'user' | 'assistant'; content: string }[] {
+    return this.turns.map((t) => ({ role: t.role, content: t.content }));
+  }
+
+  // Context only: taking a snapshot does not accept or publish a learner turn.
+  // Queued native finals must not observe tutor output arriving after ingress.
+  snapshotContext(): ConversationHistory {
+    const snapshot = new ConversationHistory(this.audioCapable);
+    snapshot.turns = this.turns.map((turn) => ({ ...turn }));
+    return snapshot;
+  }
+
+  getCanonicalTurns(): SummaryTurn[] {
+    return this.canonicalTurns.slice();
   }
 
   /**
@@ -153,9 +279,10 @@ class ConversationHistory {
       const t = this.turns[i]!;
       if (t.role === 'user' && t.audio?.audioId === audioId) {
         t.content = heardText;
-        return;
+        break;
       }
     }
+    annotateCanonicalAudioTurn(this.canonicalTurns, audioId, heardText);
   }
 
   /**
@@ -186,9 +313,9 @@ class ConversationHistory {
    */
   getRecentTutorText(): string {
     return this.turns
-      .filter(t => t.role === 'assistant')
+      .filter((t) => t.role === 'assistant')
       .slice(-2)
-      .map(t => t.content)
+      .map((t) => t.content)
       .join(' ');
   }
 
@@ -224,7 +351,18 @@ class ConversationHistory {
     // text in front of it at all. Losing "scaffolded" detection accuracy
     // is a worthwhile trade for not writing hallucinated FSRS grades.
     if (last.role === 'user') {
-      if (last.audio && this.audioCapable) {
+      // A turn whose content is already the learner's real words (realtime
+      // sessions: Gemini's inputTranscription) must go down the TEXT branch
+      // even when an audio clip is attached. The clip is a tap segment whose
+      // duration comes from text arrival, not speech — an 11-word turn logged
+      // `dur=0.3s`, which caps the ceiling at 2 words and tells the model
+      // "at most ~2 words could fit", while the analysis endpoint is
+      // text-only anyway. Result before this fix: every realtime turn skipped
+      // by the supervisor's audio-without-transcript guard (Sept 4) or
+      // gutted by the hallucination ceiling. See docs: SRS wrote nothing
+      // between 2026-09-03 and 2026-09-10 because of this.
+      const placeholderTurn = /^\[audio key=/.test(last.content);
+      if (last.audio && this.audioCapable && placeholderTurn) {
         // 2026-07-02: a 1.57s clip produced a fabricated 9-word English
         // sentence — physically impossible (speech tops out ~2-3
         // words/sec, so ~4 words max). The system prompt's "return empty
@@ -258,13 +396,15 @@ class ConversationHistory {
 function httpGet(url: string, timeoutMs = 2000): Promise<boolean> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(false), timeoutMs);
-    http.get(url, (res) => {
-      clearTimeout(timer);
-      resolve(res.statusCode !== undefined && res.statusCode < 500);
-    }).on('error', () => {
-      clearTimeout(timer);
-      resolve(false);
-    });
+    http
+      .get(url, (res) => {
+        clearTimeout(timer);
+        resolve(res.statusCode !== undefined && res.statusCode < 500);
+      })
+      .on('error', () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
   });
 }
 
@@ -284,7 +424,14 @@ async function ensureLocalServices(): Promise<void> {
     checks.push({ name: 'TTS', url: 'http://localhost:8882/v1/audio/speech' });
   }
 
-  checks.push({ name: 'LLM', url: 'http://localhost:8093/v1/models' });
+  // 2026-09-09: was hardcoded to :8093 (dead Gemma QAT box) so the probe
+  // reported the LLM down even when :8889 was serving, and every session
+  // logged a bogus `[LocalServices] Down: LLM` line. Follow the same env
+  // chain the factory uses for the actual call.
+  checks.push({
+    name: 'LLM',
+    url: `${(process.env.PROCESSOR_LLM_URL || process.env.LOCAL_LLM_URL || 'http://localhost:8889/v1').replace(/\/+$/, '')}/models`,
+  });
 
   if (checks.length === 0) {
     return; // nothing local to check (e.g. gemini / cloud-only)
@@ -310,7 +457,9 @@ async function ensureLocalServices(): Promise<void> {
         healthy: r.ok,
         latencyMs: r.latencyMs,
       });
-    } catch { /* trace not initialized in prewarm — harmless */ }
+    } catch {
+      /* trace not initialized in prewarm — harmless */
+    }
   }
 
   if (down.length === 0) {
@@ -334,7 +483,13 @@ async function persistSessionSummaryAsync(
   targetLang: string,
   startedAt: Date,
   runningSummary: string,
-  stats: { totalSrsUpdates: number; allErrors: Array<{ lemma: string; rule?: string }>; allHints: string[] },
+  canonicalTurns: SummaryTurn[],
+  stats: {
+    totalSrsUpdates: number;
+    allErrors: Array<{ lemma: string; rule?: string }>;
+    allHints: string[];
+  },
+  capture?: SessionCaptureStats,
 ): Promise<void> {
   const endedAt = new Date();
   const durationMinutes = Math.round((endedAt.getTime() - startedAt.getTime()) / 60_000);
@@ -346,7 +501,8 @@ async function persistSessionSummaryAsync(
   for (const e of stats.allErrors) {
     errorMap.set(e.lemma, e.rule || 'error');
   }
-  const errorsPattern = [...errorMap.entries()].map(([lemma, rule]) => `${lemma}: ${rule}`).join('; ') || null;
+  const errorsPattern =
+    [...errorMap.entries()].map(([lemma, rule]) => `${lemma}: ${rule}`).join('; ') || null;
 
   // nextSessionHint is the whole continuity mechanism: it is the ONLY field
   // the next session's greeting reads, so when it's null the tutor opens
@@ -364,15 +520,16 @@ async function persistSessionSummaryAsync(
   // something worth returning to; padding it would make the next greeting
   // announce a plan to focus on nothing, which is worse than opening
   // normally.
-  const hintFromGrammar = stats.allHints.length > 0
-    ? [...new Set(stats.allHints)].slice(-3).join('; ')
-    : null;
-  const troubleWords = [...errorMap.keys()].slice(-3);
-  const nextHint = hintFromGrammar
-    ?? (troubleWords.length > 0 ? `words that gave trouble: ${troubleWords.join(', ')}` : null);
+  // Shared with the end-of-session recap card so the two never disagree.
+  const nextHint = computeNextSessionHint(stats);
 
-  // The planner has been maintaining a running summary all session — use it directly.
-  const summary = runningSummary || `Session lasted ${durationMinutes}min with ${stats.totalSrsUpdates} word reviews.`;
+  const summary = buildGroundedSessionSummary({
+    durationMinutes,
+    plannerSummary: runningSummary,
+    totalSrsUpdates: stats.totalSrsUpdates,
+    turns: canonicalTurns,
+    capture,
+  });
 
   await ContextManager.writeSessionSummary(userId, {
     languageCode: targetLang,
@@ -417,18 +574,30 @@ async function persistSessionSummaryAsync(
 // hit the same FP8-on-Ampere problem — only this mapping was reverted.
 // There will only ever be one "local" option in the UI, so this is a
 // straight swap, not an added mode.
-function resolveServiceMode(ctx: JobContext): 'local' | 'cloud' | 'local-gemma-audio' | 'local-qwen' | 'gemini' | 'audex' {
+function resolveServiceMode(
+  ctx: JobContext,
+): 'local' | 'cloud' | 'local-gemma-audio' | 'local-qwen' | 'gemini' | 'qwen-realtime' | 'audex' {
   try {
     const raw = ctx.job.metadata;
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed?.mode === 'local') return 'local-gemma-audio';
       if (parsed?.mode === 'cloud') return 'gemini';
+      if (parsed?.mode === 'qwen-realtime') return 'qwen-realtime';
     }
   } catch {
     // Malformed metadata — fall through to the env default below.
   }
-  return (process.env.SERVICE_MODE as 'local' | 'cloud' | 'local-gemma-audio' | 'local-qwen' | 'gemini' | 'audex') || 'local';
+  return (
+    (process.env.SERVICE_MODE as
+      | 'local'
+      | 'cloud'
+      | 'local-gemma-audio'
+      | 'local-qwen'
+      | 'gemini'
+      | 'qwen-realtime'
+      | 'audex') || 'local'
+  );
 }
 
 // 2026-07-17: /api/token resolves the caller's Google API plan (BYO key vs
@@ -438,12 +607,18 @@ function resolveServiceMode(ctx: JobContext): 'local' | 'cloud' | 'local-gemma-a
 // is only present when the user has their own key; `billGoogleUsage` marks
 // a gemini-mode session as needing to record its estimated cost against
 // the shared key on disconnect (see the gemini usage-accrual block below).
-function resolveGoogleBilling(ctx: JobContext): { googleApiKey?: string; billGoogleUsage: boolean } {
+function resolveGoogleBilling(ctx: JobContext): {
+  googleApiKey?: string;
+  billGoogleUsage: boolean;
+} {
   try {
     const raw = ctx.job.metadata;
     if (raw) {
       const parsed = JSON.parse(raw);
-      return { googleApiKey: parsed?.googleApiKey || undefined, billGoogleUsage: !!parsed?.billGoogleUsage };
+      return {
+        googleApiKey: parsed?.googleApiKey || undefined,
+        billGoogleUsage: !!parsed?.billGoogleUsage,
+      };
     }
   } catch {
     // Malformed metadata — no per-user key/billing info available.
@@ -457,6 +632,23 @@ function resolveGoogleBilling(ctx: JobContext): { googleApiKey?: string; billGoo
   // resolveDemoBilling below for why it's billed against a global bucket
   // instead of this per-user one).
   return { billGoogleUsage: !!process.env.DEMO_SESSION_TIME_LIMIT_MS };
+}
+
+// 2026-09-02: BYO providers ride the same dispatch-metadata channel as
+// googleApiKey (see /api/token in dashboard/server.ts). Already decrypted
+// server-side by resolveProviders(); here we just lift them out of JSON.
+// Type is structural (not imported) to keep the worker's import graph light.
+function resolveProvidersFromMeta(
+  ctx: JobContext,
+): import('./lib/provider-config.js').ResolvedProviders | undefined {
+  try {
+    const raw = ctx.job.metadata;
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    return parsed?.providers || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export default defineAgent({
@@ -498,11 +690,57 @@ export default defineAgent({
       // Malformed metadata — fall through and log the raw (non-JSON,
       // therefore not a valid carrier for a key) string as-is.
     }
-    console.log(`[Tutor-ED] Resolved service mode: ${resolvedMode} (job metadata: ${redactedMetadata})`);
+    // 2026-09-02: BYO providers must be known BEFORE resolvedMode is frozen
+    // into isGemini below — a user who BYO'd cascaded components but never
+    // opted into realtime runs the cascaded stack even though 'cloud'
+    // dispatch maps to gemini. (ServiceFactory mirrors this guard for
+    // non-dashboard callers; here it must happen first because isGemini
+    // gates STT/TTS construction ~500 lines later.)
+    const byoProviders = resolveProvidersFromMeta(ctx);
     const { googleApiKey, billGoogleUsage } = resolveGoogleBilling(ctx);
+    if (byoProviders) {
+      const hasGoogleKey = !!(
+        googleApiKey ||
+        process.env.GOOGLE_API_KEY ||
+        process.env.GEMINI_API_KEY
+      );
+      if (byoProviders.realtimeEnabled && hasGoogleKey && resolvedMode !== 'gemini') {
+        console.log('[Tutor-ED] BYO realtime.enabled -> upgrading session mode to gemini');
+        resolvedMode = 'gemini';
+      } else if (
+        resolvedMode === 'gemini' &&
+        (byoProviders.stt || byoProviders.llm || byoProviders.tts) &&
+        !byoProviders.realtimeEnabled
+      ) {
+        console.log(
+          '[Tutor-ED] BYO providers present, no realtime opt-in -> staying cascaded (cloud)',
+        );
+        resolvedMode = 'cloud';
+      }
+    }
+    console.log(
+      `[Tutor-ED] Resolved service mode: ${resolvedMode} (job metadata: ${redactedMetadata})`,
+    );
 
+    // New explicit calls cannot leave an idle agent/provider alive forever if
+    // the browser vanishes before its End request arrives. Temporary network
+    // recovery retains the same worker for a bounded grace period.
+    let callPresence: CallPresence | undefined;
+    try {
+      const metadataUserId = JSON.parse(ctx.job.metadata || '{}').userId;
+      if (typeof metadataUserId === 'string' && callLanguagesFromMetadata(ctx.job.metadata, metadataUserId)) {
+        callPresence = new CallPresence(metadataUserId, () => ctx.shutdown('call participant absent'));
+        ctx.room.on('participantConnected', (p) => callPresence?.joined(p.identity));
+        ctx.room.on('participantDisconnected', (p) => callPresence?.left(p.identity));
+        ctx.room.once('disconnected', () => callPresence?.close());
+        ctx.addShutdownCallback(async () => { callPresence?.close(); });
+      }
+    } catch { /* Legacy/manual dispatch has no explicit-call metadata. */ }
     const participant = await ctx.waitForParticipant();
+    callPresence?.joined(participant.identity);
     const userId = participant.identity || 'test-user';
+    const sessionFeatures = sessionFeaturesFromMetadata(ctx.job.metadata, userId);
+    setSrsInsightsSessionEnabled(sessionFeatures.srsFeedback);
     console.log(`[Tutor-ED] Starting session for user: ${userId}`);
     setSessionId(`room-${ctx.room.name}-${userId}`);
 
@@ -524,7 +762,9 @@ export default defineAgent({
       const { getDemoBudgetStatus } = await import('./lib/demo-budget.js');
       const demoBudget = await getDemoBudgetStatus();
       if (demoBudget.overBudget) {
-        console.warn(`[Tutor-ED] Global demo budget exhausted (${demoBudget.spentMicros}/${demoBudget.limitMicros} micros) — declining session`);
+        console.warn(
+          `[Tutor-ED] Global demo budget exhausted (${demoBudget.spentMicros}/${demoBudget.limitMicros} micros) — declining session`,
+        );
         await ctx.room.disconnect();
         return;
       }
@@ -540,7 +780,7 @@ export default defineAgent({
 
     // === USER SETUP ===
     let user = await db.query.users.findFirst({
-      where: eq(users.id, userId)
+      where: eq(users.id, userId),
     });
 
     if (!user) {
@@ -552,11 +792,24 @@ export default defineAgent({
         proficiencyLevel: 'beginner',
       });
       user = await db.query.users.findFirst({
-        where: eq(users.id, userId)
+        where: eq(users.id, userId),
       });
     }
 
     if (!user) throw new Error(`Failed to create user ${userId}`);
+    // What the account held when this session read it. A mid-session switch
+    // only overwrites this exact value, so a dashboard edit made meanwhile
+    // is never clobbered (compare-and-set in persistTargetLanguageIfUnchanged).
+    let accountTargetLanguage: string | null = user.targetLanguage ?? null;
+    // New dashboard calls pin the confirmed language pair before any prompt,
+    // cache, voice or processor is initialized. Reconnect never rereads a
+    // subsequently edited account preference into an existing conversation.
+    const callLanguages = callLanguagesFromMetadata(ctx.job.metadata, userId);
+    if (callLanguages) {
+      user = { ...user, targetLanguage: callLanguages.targetLanguage, nativeLanguage: callLanguages.nativeLanguage };
+    } else if (/-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-(?:cloud|local)$/.test(ctx.room.name ?? '')) {
+      throw new Error('Missing or invalid call language snapshot');
+    }
 
     // === LANGUAGE CONFIG ===
     // Mutable: the processor can detect a language change request and
@@ -565,7 +818,21 @@ export default defineAgent({
     // session can teach anything, so bail rather than silently picking one for
     // them (that fallback is exactly how everyone ended up in Russian).
     if (!user.targetLanguage && !isDemoSession) {
-      console.warn(`[Tutor-ED] No target language selected for ${userId} — ending session; the app must onboard them first.`);
+      console.warn(
+        `[Tutor-ED] No target language selected for ${userId} — ending session; the app must onboard them first.`,
+      );
+      await ctx.room.disconnect();
+      return;
+    }
+    // target === native leaves nothing to teach: the tutor degrades into a
+    // generic assistant (2026-11-12, en/en account asked "which model are
+    // you"). /api/token already refuses such pairs with an explicit message;
+    // this covers legacy/manual dispatch. Demo rows keep a placeholder native
+    // ('en'), so a demo visitor choosing English is not this case.
+    if (!isDemoSession && isSameLanguagePair(user.targetLanguage, user.nativeLanguage)) {
+      console.warn(
+        `[Tutor-ED] Target language equals native language (${user.targetLanguage}) for ${userId} — ending session; the learner must pick a different language to learn.`,
+      );
       await ctx.room.disconnect();
       return;
     }
@@ -592,7 +859,7 @@ export default defineAgent({
     if (isRealtimeOnlyLanguage(targetLang) && !REALTIME_MODE_NAMES.has(resolvedMode)) {
       console.log(
         `[Tutor-ED] "${targetLang}" has no local voice — running this session in gemini ` +
-        `instead of ${resolvedMode}, rather than dropping the learner to English.`,
+          `instead of ${resolvedMode}, rather than dropping the learner to English.`,
       );
       resolvedMode = 'gemini';
     }
@@ -601,11 +868,14 @@ export default defineAgent({
     // curated table, and throwing in the entry function drops the job before
     // the participant is ever spoken to. See resolveSessionLanguage().
     const resolvedLang = resolveSessionLanguage(targetLang, resolvedMode);
-    let langConfig = resolvedLang.config;
+    // Session-pinned teaching locale. Keep targetLang='pt' for all evidence/SRS data.
+    const languagePreferences = languagePreferencesFromMetadata(ctx.job.metadata, userId);
+    const portugueseVariety = languagePreferences?.portugueseVariety ?? (isDemoSession ? 'pt-PT' : await portugueseVarietyStore.get(userId));
+    let langConfig = withPortugueseVariety(resolvedLang.config, portugueseVariety);
     if (resolvedLang.fellBackFrom) {
       console.error(
         `[Tutor-ED] Cannot run "${resolvedLang.fellBackFrom}" in ${resolvedMode} mode — ` +
-        `starting in ${langConfig.name} instead. The learner should be told and asked to pick again.`,
+          `starting in ${langConfig.name} instead. The learner should be told and asked to pick again.`,
       );
       targetLang = langConfig.code;
     }
@@ -617,6 +887,8 @@ export default defineAgent({
     // "Cannot access 'isGemini' before initialization" out of the entry
     // function on every session.
     const isGemini = resolvedMode === 'gemini';
+    const isQwenRealtime = resolvedMode === 'qwen-realtime';
+    const isNativeRealtime = isGemini || isQwenRealtime;
     const geminiSessionStartedAt = isGemini ? Date.now() : null;
 
     console.log(`[Tutor-ED] Language: ${langConfig.name}`);
@@ -650,22 +922,27 @@ export default defineAgent({
     // onboarding-anchor write had the same gap); fixed now because the new
     // probe-evidence flow (spec §6.5) is worthless if it doesn't take
     // effect until the NEXT session.
-    let userLevel = levelEstimate.level;
-    console.log(`[Tutor-ED] Level: ${userLevel} (${levelEstimate.source}, score=${levelEstimate.score.toFixed(1)}, conf=${levelEstimate.confidence.toFixed(2)})`);
+    console.log(
+      `[Tutor-ED] Inferred level: ${levelEstimate.level} (${levelEstimate.source}, score=${levelEstimate.score.toFixed(1)}, conf=${levelEstimate.confidence.toFixed(2)})`,
+    );
 
     // === ONBOARDING STATE ===
     // Check if this user has completed onboarding for this language.
     // If not, the agent runs the onboarding conversation first, then
     // switches to normal tutoring once the verdict JSON is emitted.
-    const onboardingState = await getOnboardingState(userId, targetLang);
+    let onboardingState = await getOnboardingState(userId, targetLang);
+    let teachingContext = resolveTeachingContext({ languageCode: targetLang, estimate: levelEstimate, onboarding: onboardingState });
+    let userLevel = teachingContext.level;
     let inOnboarding = !onboardingState?.isComplete;
     // Fetched once per session (not per buildDynamicInstructions call —
     // that runs on every refresh during the 5-8 turn intake) — real words
     // from frequency_rank data to ground the staircase, spec §9. Only
     // fetch when actually needed.
-    const onboardingLadder = inOnboarding ? await getOnboardingLadder(targetLang) : [];
+    let onboardingLadder = inOnboarding ? await getOnboardingLadder(targetLang) : [];
     if (inOnboarding) {
-      console.log(`[Tutor-ED] Onboarding incomplete for ${userId}/${targetLang} — running intake flow (ladder: ${onboardingLadder.map((w) => w.lemma).join(', ') || 'none — falling back to unanchored'})`);
+      console.log(
+        `[Tutor-ED] Onboarding incomplete for ${userId}/${targetLang} — running intake flow (ladder: ${onboardingLadder.map((w) => w.lemma).join(', ') || 'none — falling back to unanchored'})`,
+      );
       // While the demo's language is still undecided, targetLang is only a
       // placeholder — writing the intake row now files it under a language
       // the visitor never asked for (every demo pt session had its intake
@@ -680,7 +957,14 @@ export default defineAgent({
     // every prompt build (§1/§4 of the redesign) — no session-local persona
     // or style cache. writePersona() call sites invalidate the cached view
     // so a patch takes effect on the very next build, not after a TTL.
-    const { buildPersonaBlockSync, writePersona, parsePersonaRequest } = await import('./lib/persona.js');
+    const {
+      buildPersonaBlock,
+      buildPersonaBlockSync,
+      readPersona,
+      readExplicitPreferences,
+      writePersona,
+      parsePersonaRequest,
+    } = await import('./lib/persona.js');
 
     // === DYNAMIC INSTRUCTIONS (Supervisor-driven teaching plan) ===
     let supervisorNudge = '';
@@ -691,15 +975,127 @@ export default defineAgent({
     // re-injected turn after turn.
     let lastPromptContext: PromptContext | null = null;
     let lastCoachNote: string | null = null;
+    type QwenInstructionSnapshot = Readonly<{
+      instructions: string;
+      selection: SrsSelection | null;
+      scope: unknown;
+      version: number;
+    }>;
+    let acceptedQwenInstructions: QwenInstructionSnapshot | null = null;
+    // Full Qwen prompts can change even when both coach/history notes dedup.
+    // Track successful enqueueing separately from those content markers.
+    let enqueuedQwenInstructionVersion = 0;
+    let qwenInstructionSendsInFlight = 0;
+    // A realtime coach packet is context, not a learner turn. Never append it
+    // while Gemini is thinking/speaking: doing so races the Live API's active
+    // turn and makes a harmless context update look like a new user event.
+    let pendingCoachNote: {
+      note: string;
+      scope: unknown;
+      qwenInstructions?: QwenInstructionSnapshot | null;
+    } | null = null;
+    let ordinaryCoachNoteSending = false;
+    let instructionRefreshVersion = 0;
+    const courseResearchRefresh = new CourseResearchContextRefresh(targetLang);
+    let activeSrsSelection: SrsSelection | null = null;
+    let startupSrsSelection: SrsSelection | null = null;
+    let srsSessionStarted = false;
+    const srsNoteSelections = new Map<string, SrsSelection>();
+    const observeSrsSelection = (selection: SrsSelection | null, delivered: boolean) => {
+      if (!srsInsightsEnabled() || !selection) return;
+      try {
+        const snapshot = { ...selection, delivered };
+        if (delivered) activeSrsSelection = snapshot;
+        emitEvent('srs.selection', { ...snapshot });
+      } catch { console.warn('[SRS insights] Selection observation unavailable'); }
+    };
+    const coachContext = new CoachContext();
+    const coachToolEnabled = isGemini && !isDemoSession && process.env.LINGLANG_COACH_TOOL === '1';
+    const coachTools = coachToolEnabled
+      ? [
+          createCoachContextTool(coachContext, (snapshot) => {
+            observeSrsSelection(srsNoteSelections.get(snapshot.guidance) ?? null, true);
+            trace(
+              'coach.tool.read',
+              JSON.stringify({ version: snapshot.version, ageMs: snapshot.ageMs }),
+            );
+          }),
+        ]
+      : [];
     let runningSummary = '';
     let lastPlanAt = 0;
     const sessionStartedAt = new Date();
+    const evidenceSessionId = `${getSessionId()}:${crypto.randomUUID()}`;
+    // Immutable for this voice session. Preferences can refresh, model versions cannot.
+    const modelIdentity = profileIdentity(
+      resolveConversationRoute(resolvedMode, byoProviders, googleApiKey),
+      targetLang,
+    );
+    const modelProfile = isDemoSession
+      ? { revision: 0, guidance: null }
+      : await readProfile(userId, modelIdentity.key);
+    const archive = createConversationArchive();
+    const archiveWrites = new Set<Promise<unknown>>();
+    const archiveTurn = (
+      event: Omit<ConversationEvent, 'userId' | 'sessionId' | 'language' | 'occurredAt'>,
+    ) => {
+      // Anonymous demos keep their existing non-retention promise.
+      if (isDemoSession) return Promise.resolve();
+      const write = archive
+        .record({
+          ...event,
+          modelProfile: `${modelIdentity.key}:${modelProfile.revision}`,
+          userId,
+          sessionId: evidenceSessionId,
+          language: targetLang,
+          occurredAt: new Date().toISOString(),
+        })
+        .catch(() => {
+          console.error('[Archive] Durable capture failed');
+          emitEvent('session.error', {
+            component: 'conversation-archive',
+            archiveSessionId: evidenceSessionId,
+          });
+        });
+      archiveWrites.add(write);
+      void write.finally(() => archiveWrites.delete(write));
+      return write;
+    };
+    const drainArchive = () =>
+      archive
+        .drain()
+        .then((result) => {
+          if (result.pending)
+            console.warn(`[Archive] ${result.pending} events awaiting database delivery`);
+        })
+        .catch(() => console.error('[Archive] Outbox replay failed; retained on disk'));
+    void drainArchive();
+    const archiveTimer = setInterval(() => {
+      void drainArchive();
+    }, 5000);
+    archiveTimer.unref();
+    ctx.addShutdownCallback(async () => {
+      clearInterval(archiveTimer);
+      await Promise.allSettled([...archiveWrites]);
+      await Promise.race([drainArchive(), new Promise((resolve) => setTimeout(resolve, 3000))]);
+    });
 
     // Cumulative session data for summary on disconnect
+    // What the memory writer recorded this session, for the recap card.
+    const sessionRecap = new SessionRecap();
+    let lastTaughtSentence: { text: string; meaning: string } | null = null;
     const sessionStats = {
       totalSrsUpdates: 0,
       allErrors: [] as Array<{ lemma: string; rule?: string }>,
       allHints: [] as string[],
+    };
+    // Content-free capture counters (2026-11-12). Demo sessions retain no
+    // conversation_events by design, so without these an empty demo summary
+    // could not say whether the visitor stayed silent or audio was dropped.
+    const captureStats: SessionCaptureStats = {
+      learnerSpeechStarts: 0,
+      learnerTranscripts: 0,
+      transcriptRetention: !isDemoSession,
     };
 
     // 2026-07-16: self-watchdog against a real, repeatedly-observed hang
@@ -724,15 +1120,76 @@ export default defineAgent({
       if (agentBusySince !== null && Date.now() - agentBusySince > AGENT_STUCK_TIMEOUT_MS) {
         console.error(
           `[Tutor-ED] CRITICAL: agent state stuck for >${AGENT_STUCK_TIMEOUT_MS}ms — ` +
-          `self-terminating job process to force recovery (see 2026-07-16 note above)`,
+            `self-terminating job process to force recovery (see 2026-07-16 note above)`,
         );
-        try { trace('watchdog.stuck_exit', `busyMs=${Date.now() - agentBusySince}`); } catch { /* best effort */ }
+        try {
+          trace('watchdog.stuck_exit', `busyMs=${Date.now() - agentBusySince}`);
+        } catch {
+          /* best effort */
+        }
         process.exit(1);
       }
     }, 10_000);
 
-    // Signals accumulate between supervisor refreshes.
-    const pendingSignals: string[] = [];
+    // Initialized before cache warmup / the initial background planner.
+    let voiceSessionClosed = false;
+
+    // BEGIN PLANNER OWNERSHIP
+    // IDs distinguish identical signals accepted at different times.
+    let plannerInFlight: Promise<void> | null = null;
+    let plannerQueuedReason: string | null = null;
+    let plannerRequestVersion = 0;
+    let plannerDecisionSequence = 0;
+    let plannerAwaitingSettlement: Promise<unknown> | null = null;
+    let plannerAbort: AbortController | null = null;
+    let plannerFailure: { owner: unknown; key: string; attempts: number; nextAt: number; signalHighWater: number } | null = null;
+    // The existing planner cache owns a revision, not just a wall-clock TTL.
+    // Accepted evidence invalidates reads already in flight as well as later reads.
+    let plannerContextRevision = 0;
+    let plannerCacheRevision = -1;
+    let plannerCacheRequest = 0;
+    let plannerCacheOwner: unknown = null;
+    let plannerCacheLanguage = '';
+    // A validated decision resumes its remaining effects/publication before
+    // new signals start another decision. Checkpoints are session-local only.
+    let plannerPendingPublication: {
+      owner: unknown;
+      ownerId: string;
+      language: string;
+      signalKey: string;
+      publish: (
+        assertCurrent: () => void,
+        owned: <T>(operation: () => Promise<T>) => Promise<T>,
+        isCurrent: () => boolean,
+      ) => Promise<void>;
+    } | null = null;
+    let plannerSignalSequence = 0;
+    let plannerFlightSignalHighWater = 0;
+    const pendingSignals: Array<{ id: number; value: string; ownerId: string; language: string }> = [];
+    const queuePlannerSignal = (value: string, sourceScope = session.userData) => {
+      if (voiceSessionClosed || sourceScope !== session.userData) {
+        trace('planner.signal.disposition', JSON.stringify({ value, ownerId: sourceScope.userId, language: sourceScope.targetLanguage, disposition: voiceSessionClosed ? 'session_closed' : 'stale_scope' }));
+        return false;
+      }
+      const signal = { id: ++plannerSignalSequence, value, ownerId: sourceScope.userId, language: sourceScope.targetLanguage };
+      pendingSignals.push(signal);
+      plannerContextRevision++;
+      trace('planner.signal.accepted', JSON.stringify(signal));
+      return true;
+    };
+    const retirePlannerScope = (disposition: string) => {
+      plannerRequestVersion++;
+      plannerContextRevision++;
+      plannerAbort?.abort();
+      plannerQueuedReason = null;
+      plannerFailure = null;
+      plannerPendingPublication = null;
+      for (const signal of pendingSignals) {
+        trace('planner.signal.disposition', JSON.stringify({ ...signal, disposition }));
+      }
+      pendingSignals.length = 0;
+    };
+    // END PLANNER OWNERSHIP
 
     // Minimal runtime introspection for the dashboard.
     let lastProcessorRun: any = null;
@@ -760,7 +1217,11 @@ export default defineAgent({
       if (subagentChats.length > 20) subagentChats.shift();
     };
 
-    const runtimeStatePath = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'runtime_state.json');
+    const runtimeStatePath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '..',
+      'runtime_state.json',
+    );
     let runtimeStateWritePending: NodeJS.Timeout | null = null;
     const writeRuntimeStateSoon = () => {
       if (runtimeStateWritePending) return;
@@ -795,7 +1256,7 @@ export default defineAgent({
     // The conversation prompt adapts to session phase, error density, user
     // engagement, and detected style. These are signals the orchestrator
     // owns; the prompt builder is pure.
-    const recentUserTurnWords: number[] = []  // word counts, last 3 turns
+    const recentUserTurnWords: number[] = []; // word counts, last 3 turns
 
     // 2026-06-30: moved up from line ~1096. entry() calls
     // buildDynamicInstructions() at line 591, which captures this. A `let`
@@ -814,8 +1275,9 @@ export default defineAgent({
     // duplicate-bubble bug fixed in Task 4a (see review notes on
     // tutor-event-driven.ts:1611/:1807).
     let currentExchangeTurnSeq = 0;
-    const recentErrorCounts: number[] = []    // errors per processor run, last 3
-    const MAX_RECENT = 3
+
+    const recentErrorCounts: number[] = []; // errors per processor run, last 3
+    const MAX_RECENT = 3;
 
     // Nudge lifecycle (§5): a nudge older than this many turns is dropped
     // from the prompt so a stalled/failed planner cycle can't leave a stale
@@ -832,6 +1294,8 @@ export default defineAgent({
     // resets each session by design (a review request is "for now," not a
     // standing preference; use persona/extraInstructions for that).
     let sessionMode: SessionMode = 'mixed';
+    // The prompt context the session connected with (set once, below).
+    let connectedPromptContext: PromptContext | null = null;
 
     // ── Comprehensible-input controller state (lib/language-mix.ts) ──
     // Measured target-language share of the tutor's own last reply
@@ -841,9 +1305,64 @@ export default defineAgent({
     // is what makes "I'm drowning" persist past one turn instead of the
     // model apologizing in English once and reverting.
     let lastTutorMixShare: number | null = null;
+    /** Per-language known-word coverage of tutor speech (lexicalLint.session at close). */
+    const coverageTallies = new Map<string, CoverageTally>();
     let mixThrottleNotches = 0;
     let cleanRunsSinceThrottle = 0;
+    let sessionTargetOnly = false;
+    // Settings the learner asked for "just for now" (update_tutor_settings,
+    // lasting=false). Layered over the stored persona on every build; never saved.
+    let sessionPersonaOverlay: SettingsPatch = {};
     const THROTTLE_DECAY_RUNS = 8;
+
+    // ── Reply-length watchdog ──
+    // The connect-time contract asks for short, digestible turns, but
+    // nothing verified the tutor obeyed. Track the tutor's own recent
+    // reply word counts; when replies overshoot the target band for
+    // several turns in a row, one plain observation line reaches the tutor
+    // (prompt fact / coach note). Self-correcting: an in-band reply resets
+    // the streak and the line disappears.
+    const recentTutorReplyWords: number[] = [];
+    const TUTOR_REPLY_WINDOW = 4; // replies considered
+    const TUTOR_OVERSHOOT_STREAK = 3; // consecutive overshoots before tightening
+    let tutorOvershootStreak = 0;
+    function noteTutorReplyLength(text: string): void {
+      const words = text.trim().split(/\s+/).filter(Boolean).length;
+      recentTutorReplyWords.push(words);
+      if (recentTutorReplyWords.length > TUTOR_REPLY_WINDOW) recentTutorReplyWords.shift();
+      if (words > replyLengthCap() * 1.5) {
+        tutorOvershootStreak++;
+      } else {
+        tutorOvershootStreak = 0;
+      }
+    }
+    function replyLengthCap(): number {
+      // Generous per-level word bands for a spoken turn.
+      if (userLevel === 'pre_a1' || userLevel === 'a1') return 18;
+      if (userLevel === 'a2' || userLevel === 'b1') return 30;
+      return 45;
+    }
+    // Non-empty when the tutor has blown through the length band
+    // TUTOR_OVERSHOOT_STREAK times in a row. Consumed once per prompt build (the
+    // streak itself only resets on an in-band reply, so a persistently
+    // verbose tutor stays tightened).
+    let lengthWatchdogFired = false;
+    function consumeLengthWatchdog(): string | null {
+      if (tutorOvershootStreak >= TUTOR_OVERSHOOT_STREAK) {
+        if (!lengthWatchdogFired) {
+          trace(
+            'length.watchdog',
+            `streak=${tutorOvershootStreak} recent=${recentTutorReplyWords.join(',')}`,
+          );
+        }
+        lengthWatchdogFired = true;
+        // An observation, not a command: the tutor sees what happened and
+        // adjusts. Rendered as one fact line / coach-note line (base.ts).
+        return `Your last ${tutorOvershootStreak} replies ran long (${recentTutorReplyWords.slice(-TUTOR_OVERSHOOT_STREAK).join(', ')} words); keep the next one short enough to say in one breath.`;
+      }
+      lengthWatchdogFired = false;
+      return null;
+    }
 
     // Session phase (§3): signal-driven, not turn-count-driven. wrapup is
     // sticky once set — reached only via an explicit "wants_to_end" signal
@@ -852,92 +1371,140 @@ export default defineAgent({
     let forcedWrapup = false;
 
     function computeSessionPhase(turnCount: number): 'opening' | 'warmup' | 'flow' | 'wrapup' {
-      if (forcedWrapup) return 'wrapup'
-      if (turnCount === 0) return 'opening'
-      if (turnCount <= 2) return 'warmup'
-      return 'flow'
-    }
-
-    function computeErrorDensity(): number {
-      if (recentErrorCounts.length === 0) return 0
-      const sum = recentErrorCounts.reduce((a, b) => a + b, 0)
-      // 4 errors in a turn = 1.0, normalized
-      return Math.min(1, sum / (recentErrorCounts.length * 4))
+      if (forcedWrapup) return 'wrapup';
+      if (turnCount === 0) return 'opening';
+      if (turnCount <= 2) return 'warmup';
+      return 'flow';
     }
 
     function computeEngagement(): 'fast' | 'medium' | 'slow' {
-      if (recentUserTurnWords.length === 0) return 'medium'
-      const avg = recentUserTurnWords.reduce((a, b) => a + b, 0) / recentUserTurnWords.length
-      if (avg < 3) return 'fast'  // terse
-      if (avg > 12) return 'slow'  // long, detailed
-      return 'medium'
+      if (recentUserTurnWords.length === 0) return 'medium';
+      const avg = recentUserTurnWords.reduce((a, b) => a + b, 0) / recentUserTurnWords.length;
+      if (avg < 3) return 'fast'; // terse
+      if (avg > 12) return 'slow'; // long, detailed
+      return 'medium';
     }
 
     // Turn-length trend and error trend — shared with the planner's
     // engagement block (§5) so its mandate has real inputs instead of
     // "care about enjoyment equally" with nothing to act on.
     function computeTurnLengthTrend(): 'growing' | 'shrinking' | 'steady' {
-      if (recentUserTurnWords.length < MAX_RECENT) return 'steady'
-      const first = recentUserTurnWords[0]!
-      const last = recentUserTurnWords[recentUserTurnWords.length - 1]!
-      if (last > first * 1.3) return 'growing'
-      if (last < first * 0.7) return 'shrinking'
-      return 'steady'
+      if (recentUserTurnWords.length < MAX_RECENT) return 'steady';
+      const first = recentUserTurnWords[0]!;
+      const last = recentUserTurnWords[recentUserTurnWords.length - 1]!;
+      if (last > first * 1.3) return 'growing';
+      if (last < first * 0.7) return 'shrinking';
+      return 'steady';
     }
 
     function computeErrorTrend(): 'rising' | 'falling' | 'steady' {
-      if (recentErrorCounts.length < MAX_RECENT) return 'steady'
-      const first = recentErrorCounts[0]!
-      const last = recentErrorCounts[recentErrorCounts.length - 1]!
-      if (last > first) return 'rising'
-      if (last < first) return 'falling'
-      return 'steady'
+      if (recentErrorCounts.length < MAX_RECENT) return 'steady';
+      const first = recentErrorCounts[0]!;
+      const last = recentErrorCounts[recentErrorCounts.length - 1]!;
+      if (last > first) return 'rising';
+      if (last < first) return 'falling';
+      return 'steady';
     }
 
-    const buildDynamicInstructions = async (): Promise<string> => {
+    const buildDynamicInstructionsBody = async (
+      capture?: (selection: SrsSelection | null, context: PromptContext | null) => void,
+      isOwnerCurrent: () => boolean = () => true,
+    ): Promise<string> => {
+      const language = targetLang;
+      const isCurrent = () => !voiceSessionClosed && isOwnerCurrent() && language === targetLang;
+      if (!isCurrent()) return '';
       // Onboarding mode: use the intake prompt until the verdict tool is called
       if (inOnboarding) {
-        return buildOnboardingInstructions({
+        const onboardingPersona = await readPersona(userId, language);
+        if (!isCurrent()) return '';
+        const loadedCourseExposure = isDemoSession || languageUndecided
+          ? undefined : await loadCourseExposureContext(userId, language);
+        if (!isCurrent()) return '';
+        const courseExposure = isDemoSession || languageUndecided
+          ? undefined : courseResearchRefresh.preserveOnUnavailable(language, loadedCourseExposure);
+        const promptCtx: PromptContext = {
           targetLanguage: langConfig.name,
+          nativeLanguage: usersNativeLanguage,
+          userLevel,
+          teachingContext,
+          persona: buildPersonaBlock({ ...onboardingPersona, ...sessionPersonaOverlay }),
+          // Onboarding still participates in the planner's private coach lane.
+          // Do not acknowledge a plan while dropping its nudge at this branch.
+          goalUpdate: nudgeIssuedAtTurn !== null && totalUserTurns - nudgeIssuedAtTurn > NUDGE_TTL_TURNS
+            ? undefined : supervisorNudge || undefined,
+          frontier: { state: 'balance', dueWords: '', newWords: '' },
+          courseExposure,
+        };
+        capture?.(null, promptCtx);
+        const instructions = buildOnboardingInstructions({
+          targetLanguage: langConfig.name,
+          teachingContext,
           nativeName: langConfig.nativeName,
           nativeLanguage: usersNativeLanguage,
           demo: isDemoSession,
           languageUndecided,
           // Hand-written hook, if one is configured — see DEMO_OPENING_LINE.
           openingLine: process.env.DEMO_OPENING_LINE?.trim() || undefined,
-          existingData: onboardingState ? {
-            priorStudy: onboardingState.priorStudy ?? undefined,
-            studyDetails: onboardingState.studyDetails ?? undefined,
-            goals: onboardingState.goals ?? undefined,
-            goalDetails: onboardingState.goalDetails ?? undefined,
-            selfRatedLevel: onboardingState.selfRatedLevel ?? undefined,
-          } : undefined,
+          existingData: onboardingState
+            ? {
+                priorStudy: onboardingState.priorStudy ?? undefined,
+                studyDetails: onboardingState.studyDetails ?? undefined,
+                goals: onboardingState.goals ?? undefined,
+                goalDetails: onboardingState.goalDetails ?? undefined,
+                selfRatedLevel: onboardingState.selfRatedLevel ?? undefined,
+              }
+            : undefined,
           ladderWords: onboardingLadder,
+          courseExposure,
+          persona: promptCtx.persona,
+
         });
+        // Qwen sends the full instructions, not the separate coach-note text.
+        // Carry the same TTL-filtered context using the normal prompt's label.
+        const plannerGuidance = promptCtx.goalUpdate?.trim();
+        return plannerGuidance
+          ? `${instructions}\n\nOptional conversation context: ${plannerGuidance}`
+          : instructions;
       }
 
-      const errorContext = lastProcessorRun?.structuredErrors
-        ?.map((e: any) => `${e.lemma}: ${e.grammarRule?.rule || 'error'}`)
-        .join('; ') || 'None';
+      const errorContext = formatRecentErrors(lastProcessorRun?.structuredErrors);
 
       const hintContext = lastProcessorRun?.grammarHints?.join(' ') || 'None';
 
-      const phase = computeSessionPhase(totalUserTurns)
+      const phase = computeSessionPhase(totalUserTurns);
       const adaptive = {
         sessionPhase: phase,
         turnCount: totalUserTurns,
-        errorDensity: computeErrorDensity(),
-        pacing: computeEngagement(),
+        lengthWatchdog: consumeLengthWatchdog(),
       } as const;
 
       // The one read path (§1): due/new words, frontier inputs, and the
       // persona row, all live off the DB with a short TTL — no session
       // cache to keep in sync by hand.
-      const view = await readLearnerView(userId, targetLang);
-      const frontier = buildFrontierInfo(view.dueWords, view.newWords, view.dueBacklog, view.recentSuccess, sessionMode);
+      const view = await readLearnerView(userId, language);
+      if (!isCurrent()) return '';
+      const frontier = buildFrontierInfo(
+        view.dueWords,
+        view.newWords,
+        view.dueBacklog,
+        view.recentSuccess,
+        sessionMode,
+      );
+      // Selection = what the tutor is actually offered (see offeredWords).
+      const selection = srsInsightsEnabled()
+        ? createSrsSelection(targetLang, offeredWords(view, frontier).map((word) => ({
+            lexemeId: word.lexemeId ?? null,
+            lemma: word.lemma,
+            translation: word.translation ?? null,
+            reason: word.selectionReason ?? 'word_finding',
+            dueAt: word.dueAt?.toISOString() ?? null,
+            stability: word.stability ?? null,
+          })))
+        : null;
 
       const nudgeAgeTurns = nudgeIssuedAtTurn !== null ? totalUserTurns - nudgeIssuedAtTurn : null;
-      const activeNudge = nudgeAgeTurns !== null && nudgeAgeTurns > NUDGE_TTL_TURNS ? '' : supervisorNudge;
+      const activeNudge =
+        nudgeAgeTurns !== null && nudgeAgeTurns > NUDGE_TTL_TURNS ? '' : supervisorNudge;
 
       const mixTargetShare = computeTargetShare({
         userLevel,
@@ -945,25 +1512,36 @@ export default defineAgent({
         throttleNotches: mixThrottleNotches,
       });
       const mixLine = buildMixLine({
+        teachingLevel: userLevel,
+        needsSupport: mixThrottleNotches > 0,
         targetShare: mixTargetShare,
         lastMeasuredShare: lastTutorMixShare,
         targetLanguage: langConfig.name,
         nativeLanguage: usersNativeLanguage,
+        targetOnly: sessionTargetOnly,
       });
 
-      const promptCtx = {
+      const promptCtx = buildLearnerPromptContext({
+        ...view,
+        courseExposure: courseResearchRefresh.preserveOnUnavailable(targetLang, view.courseExposure),
+      }, {
+        modelGuidance: modelProfile.guidance ?? undefined,
         targetLanguage: langConfig.name,
         nativeLanguage: usersNativeLanguage,
         userLevel,
+        teachingContext,
         persona: buildPersonaBlockSync(
-          view.persona.personaOverride, view.persona.tone,
-          view.persona.correctionStyle, view.persona.teachingMode,
+          view.persona.personaOverride,
+          sessionPersonaOverlay.tone ?? view.persona.tone,
+          view.persona.correctionStyle,
+          sessionPersonaOverlay.teachingMode ?? view.persona.teachingMode,
           view.persona.extraInstructions,
+          { ...view.persona, ...sessionPersonaOverlay },
         ),
+
         frontier,
         recentErrors: errorContext,
         grammarHints: hintContext,
-        demandWords: formatWordList(view.demandWords),
         // Re-enabled 2026-07-07 after redesigning the card format. The
         // original multi-field block (Topic:/Phrases:/Vocab:/Grammar:)
         // reproducibly broke real audio attention regardless of wording
@@ -977,25 +1555,45 @@ export default defineAgent({
         // model-generated card, not a hand-crafted one. If the card format
         // or wrapper text ever changes, re-verify with real audio first —
         // this model's audio attention is measurably fragile to phrasing.
-        lessonCard: view.activeChunk?.card ?? undefined,
-        goalUpdate: activeNudge || 'Just chat. React to what they say. If quiet, ask a simple question.',
-        previousSessionContext: greetingContext,
+        goalUpdate:
+          activeNudge || 'Just chat. React to what they say. If quiet, ask a simple question.',
+        previousSessionContext:
+          greetingContext ?? (language === startupMemoryLanguage ? startupMemory.context : null),
         mixLine,
         adaptive,
         specialInstructions: langConfig.pedagogy.specialInstructions,
-        realtime: isGemini,
-      };
-      // Stashed so the realtime path can rebuild just the volatile tail as
-      // an injected [COACH] note — under Gemini the system prompt this
-      // returns is only ever read once, at connect.
-      lastPromptContext = promptCtx;
+        realtime: isNativeRealtime,
+      });
+      // Return the snapshot to the caller; only an accepted refresh publishes it.
       const instructions = buildInstructions(promptCtx);
+      capture?.(selection ? selectionForPayload(selection, instructions, 'initial_instructions') : null, promptCtx);
 
       // Demo visitors are evaluating the product while they talk, so the
       // tutor needs to be able to field "what is this / what's it cost"
       // without guessing. Real accounts already know what they signed up
       // for — no reason to spend their context window on it.
-      return isDemoSession ? `${instructions}\n\n${PLATFORM_KNOWLEDGE}` : instructions;
+      // Account facts (saved progress, Library, transcript history) are untrue
+      // for an anonymous demo; swap in the demo's own facts on every provider.
+      // The memory rule goes only where remember_preference is reachable:
+      // never demo (no tool), never Qwen realtime (tool not forwarded).
+      return isDemoSession
+        ? `${instructions.replace(PRODUCT_KNOWLEDGE, DEMO_PRODUCT_KNOWLEDGE)}\n\n${PLATFORM_KNOWLEDGE}`
+        : isQwenRealtime
+          ? instructions
+          : `${instructions}\n\n${REMEMBER_PREFERENCE_RULE}\n${SETTINGS_TOOLS_RULE}`;
+    };
+
+    // Every pre-connect refresh must retain the tool contract (not just the
+    // Agent constructor). Otherwise initial context refresh erases it silently.
+    const buildDynamicInstructions = async (
+      capture?: (selection: SrsSelection | null, context: PromptContext | null) => void,
+      isOwnerCurrent: () => boolean = () => true,
+    ): Promise<string> => {
+      const instructions = await buildDynamicInstructionsBody(capture, isOwnerCurrent);
+      if (!coachToolEnabled) return instructions;
+      return `${instructions}
+
+${COACH_TOOL_INSTRUCTIONS}`;
     };
 
     // === ONBOARDING VERDICT TOOL (§10, revised 2026-07-10 per learner-field
@@ -1016,9 +1614,14 @@ export default defineAgent({
         studyDetails: z.string().optional().describe('Free text, e.g. "Duolingo 6 months"'),
         goals: z.array(z.enum(['travel', 'work', 'heritage', 'media', 'academic', 'other'])),
         goalDetails: z.string().optional(),
-        selfRatedLevel: z.enum(['pre_a1', 'a1', 'a2', 'b1', 'b2', 'c1', 'c2']).describe('Their OWN self-report, for context only — this does not set their level. Their level comes from how they actually did on the words you asked them to try.'),
+        selfRatedLevel: z
+          .enum(['pre_a1', 'a1', 'a2', 'b1', 'b2', 'c1', 'c2'])
+          .describe(
+            'Their OWN self-report, for context only — this does not set their level. Their level comes from how they actually did on the words you asked them to try.',
+          ),
       }),
       execute: async (args: any) => {
+        const plannerSignalScope = session.userData;
         console.log(`[Onboarding] Verdict tool called: self-rated=${args.selfRatedLevel}`);
         trace('onboarding.verdict', `selfRated=${args.selfRatedLevel}`);
 
@@ -1037,12 +1640,19 @@ export default defineAgent({
         // accumulated during intake — see the `let userLevel` note above
         // for why this can't wait for the next session.
         const freshEstimate = await inferLevel(userId, targetLang);
-        userLevel = freshEstimate.level;
-        console.log(`[Onboarding] Level re-inferred post-intake: ${userLevel} (${freshEstimate.source}, score=${freshEstimate.score.toFixed(1)})`);
-        setNudge(`Onboarding complete. The user's level is ${userLevel}. Start the first real lesson — pick up naturally from the intake conversation.`);
+        onboardingState = await getOnboardingState(userId, targetLang);
+        teachingContext = resolveTeachingContext({ languageCode: targetLang, estimate: freshEstimate, onboarding: onboardingState });
+        userLevel = teachingContext.level;
+        console.log(
+          `[Onboarding] Inferred level: ${freshEstimate.level}; teaching start: ${userLevel} (${teachingContext.source})`,
+        );
+        setNudge(
+          `Onboarding complete. ${formatTeachingContext(teachingContext)} Pick up naturally from the intake conversation.`,
+        );
         await refreshInstructions();
-        pendingSignals.push('onboarding_complete');
-        updatePlanNow('onboarding_complete').catch(() => {});
+        if (queuePlannerSignal('onboarding_complete', plannerSignalScope)) {
+          updatePlanNow('onboarding_complete').catch(() => {});
+        }
         console.log(`[Onboarding] Complete — switched to normal tutoring`);
 
         return { ok: true };
@@ -1050,33 +1660,98 @@ export default defineAgent({
     });
     const onboardingTools = [submitOnboardingVerdictTool];
 
-    // Demo only. The processor's language_change trigger can also switch
-    // languages, but it runs a turn behind and its own comments record it
-    // fumbling the value field — fine as a mid-conversation safety net,
-    // far too slow and too vague for the opening seconds of a 3-minute
-    // demo, where the visitor's answer to "what do you want to learn"
-    // has to take effect on the very next breath.
-    const setTargetLanguageTool = llm.tool({
-      name: 'set_target_language',
-      description: "Set the language you are teaching. Call this the instant the learner names what they want to learn, before you reply to them. Pass the ISO 639-1 code — most widely-spoken languages work (es, fr, pt, ru, ar, de, it, ja, ko, zh, hi, uk, pl, tr, vi, th, sv, el, he and more). If the tool comes back unsupported, tell the learner that one isn't available yet and ask what else they'd like; never teach a language the tool rejected.",
-      parameters: z.object({
-        language: z.string().describe('ISO 639-1 code of the language the learner wants to learn, e.g. "es", "ja", "de"'),
-      }),
-      execute: async (args: any) => {
-        const code = String(args.language || '').toLowerCase().trim();
-        const cfg = resolveLanguageConfig(code);
-        if (!cfg) {
-          trace('lang.tool', `${code} unsupported`);
-          return { ok: false, unsupported: true, note: `${code} isn't available yet — ask them to pick another language.` };
-        }
-        const ok = await applyTargetLanguage(code, 'tool');
-        trace('lang.tool', `${code} ok=${ok}`);
-        return ok
-          ? { ok: true, language: cfg.name }
-          : { ok: false, note: 'Already teaching that language — just carry on.' };
+    // The conversation model hears the whole exchange, so it is the only
+    // authority for switching language (lib/language-switch.ts). Demo:
+    // commits the visitor's first answer on the next breath. Accounts: only
+    // on a clear request or confirmation; the processor trigger is advisory.
+    //
+    // Qwen realtime has not proven it only calls the tool on a clear request,
+    // so its switches also pass a server-side confirmation (LanguageSwitchGate:
+    // the same language must be requested again after another learner turn).
+    // The turn count is the provider's own committed-audio counter, never a
+    // transcript, so it works in every language and does not wait for ASR.
+    const languageSwitchDeps: SetTargetLanguageDeps = {
+      isDemoSession,
+      gate: isQwenRealtime
+        ? new LanguageSwitchGate(
+            () => (agent as any)._agentActivity?.realtimeSession?.learnerInputTurns ?? 0,
+            () => isDemoSession && languageUndecided,
+          )
+        : undefined,
+      onAsk: async (code: string) => {
+        const scope = session.userData;
+        setNudge(buildLanguageConfirmationNote(code, langConfig.name));
+        await refreshInstructions(() => !voiceSessionClosed && scope === session.userData);
       },
-    });
-    const demoTools = isDemoSession ? [setTargetLanguageTool] : [];
+      screen: (code: string) => {
+        if (code === targetLang && !languageUndecided) return 'same';
+        if (!isDemoSession && isSameLanguagePair(code, user?.nativeLanguage)) return 'native';
+        return null;
+      },
+      apply: (code: string) => applyTargetLanguage(code, 'tool'),
+      trace,
+    };
+    const setTargetLanguageTool = createSetTargetLanguageTool(languageSwitchDeps);
+    // The held switch is carried out by a second, argument-free tool: models
+    // that were happy to call set_target_language once did not repeat the same
+    // call after the learner said yes (real-provider probe, 2026-11-15).
+    const languageTools: llm.FunctionTool<any, any, any>[] = languageSwitchDeps.gate
+      ? [setTargetLanguageTool, createConfirmLanguageSwitchTool(languageSwitchDeps)]
+      : [setTargetLanguageTool];
+
+    // Explicit "call me X" / "always correct me" requests are saved the moment
+    // the learner makes them, by the conversation model that understood them,
+    // instead of waiting on background planner/processor providers.
+    const learnerSpeech = new LearnerSpeechWindow();
+    const memoryTools = isDemoSession
+      ? []
+      : [
+          createRememberPreferenceTool({
+            isDemoSession,
+            language: () => targetLang,
+            languageName: () => langConfig.name,
+            speech: learnerSpeech,
+            save: async (language, patch) => {
+              // Read both layers first so the chat card can show what changed and undo it exactly.
+              const [before, explicitBefore] = await Promise.all([
+                readPersona(userId, language).catch(() => null),
+                readExplicitPreferences(userId, language).catch(() => ({} as Record<string, string | null>)),
+              ]);
+              await writePersona(userId, language, { ...patch, source: 'user_voice' });
+              const keys = (['tutorName', 'correctionStyle'] as const).filter((key) => key in patch);
+              if (keys.length) {
+                chatCards.show({
+                  kind: 'settings_change', scope: 'saved', languageCode: language, languageName: langConfig.name,
+                  changes: keys.map((key) => ({
+                    key, from: displayValue(key, before?.[key]), to: displayValue(key, patch[key] ?? null),
+                    restore: explicitBefore[key] ?? null,
+                  })),
+                });
+              }
+            },
+            afterSave: async (language) => {
+              invalidateLearnerView(userId, language);
+              plannerContextRevision++;
+              await refreshInstructions();
+            },
+            isCurrent: () => !voiceSessionClosed,
+            trace,
+          }),
+        ];
+
+    // Realtime providers freeze the system prompt at connect, and the planner
+    // cache that feeds greetingContext is only warmed after the session exists.
+    // Read prior-session context now so the first build actually carries it.
+    const startupMemoryLanguage = targetLang;
+    const startupMemory = isDemoSession || languageUndecided
+      ? { context: null, source: 'none' as const }
+      : await readStartupSessionMemory({
+          userId,
+          language: targetLang,
+          languageName: langConfig.name,
+          sessionStartedAt,
+          trace,
+        });
 
     // === CREATE AGENT ===
     // 2026-07-09: @livekit/agents 1.5.0 broke the old `Record<string,
@@ -1087,14 +1762,73 @@ export default defineAgent({
     // silently mismatching the new plugin's expectations is a real
     // candidate for that bug, on top of the confirmed realtime_input
     // media_chunks deprecation fixed by the upgrade itself.
+    const initialPromptSnapshot: {
+      selection: SrsSelection | null;
+      context: PromptContext | null;
+    } = { selection: null, context: null };
+    const initialInstructions = await buildDynamicInstructions((selection, context) => {
+      initialPromptSnapshot.selection = selection;
+      initialPromptSnapshot.context = context;
+    });
+    // No session/refresh exists yet. Publish the completed startup snapshot once.
+    startupSrsSelection = initialPromptSnapshot.selection;
+    lastPromptContext = initialPromptSnapshot.context;
+    connectedPromptContext = initialPromptSnapshot.context;
+    courseResearchRefresh.seed(initialPromptSnapshot.context?.courseExposure);
+    if (coachToolEnabled && initialPromptSnapshot.context) {
+      coachContext.update(buildCoachNote(initialPromptSnapshot.context, null, initialPromptSnapshot.context) ?? '');
+    }
+    // Tool feedback in the chat (settings changes, overviews, navigation),
+    // rendered client-side with the OpenUI component library.
+    const chatCards = new ChatCards(() => totalUserTurns, (event) => emitEvent('chat.card', { ...event }));
+    const settingsTools = isDemoSession
+      ? []
+      : createSettingsTools({
+          isDemoSession,
+          voices: isGemini ? REALTIME_VOICES.map((voice) => voice.id) : null,
+          language: () => targetLang,
+          languageName: () => langConfig.name,
+          effective: async (language) => ({ ...(await readPersona(userId, language)), ...sessionPersonaOverlay }),
+          explicit: (language) => readExplicitPreferences(userId, language),
+          save: (language, patch) => writePersona(userId, language, { ...patch, source: 'user_voice' }),
+          overlay: (patch) => { sessionPersonaOverlay = { ...sessionPersonaOverlay, ...patch }; },
+          afterChange: async (language) => {
+            invalidateLearnerView(userId, language);
+            plannerContextRevision++;
+            await refreshInstructions();
+          },
+          show: (card: ChatCard) => chatCards.show(card),
+          isCurrent: () => !voiceSessionClosed,
+          trace,
+        });
+    const teachingVisuals = new TeachingVisuals(() => totalUserTurns, (event) => {
+      if (event.card.kind === 'sentence') lastTaughtSentence = { text: event.card.text, meaning: event.card.translation };
+      emitEvent('teaching.visual', { ...event });
+    }, lookupTeachingImage, status => trace('teaching.image', status));
+    // End-of-session recap: once, on the learner's wrap-up or when the call closes.
+    const showRecap = (reason: 'wrapup' | 'close') => {
+      if (isDemoSession) return;
+      if (sessionRecap.showOnce((card) => chatCards.show(card), langConfig.name, computeNextSessionHint(sessionStats), lastTaughtSentence)) {
+        trace('session.recap', `${reason} words=${sessionRecap.size}`);
+      }
+    };
     const agent = new voice.Agent({
-      instructions: await buildDynamicInstructions(),
+      instructions: initialInstructions,
       // contentTools let the tutor collect a source's provenance in
       // conversation ('how far did you get with it?') instead of the
       // learner filling a form -- see tools/content-tools.ts. Excluded
       // from demo sessions: an anonymous visitor has no library, so the
       // tools would only ever return empty.
-      tools: [...dbTools, ...onboardingTools, ...demoTools, ...(isDemoSession ? [] : contentTools)],
+      tools: [
+        ...dbTools,
+        ...(isDemoSession ? [] : [createTeachingVisualTool(teachingVisuals)]),
+        ...onboardingTools,
+        ...coachTools,
+        ...languageTools,
+        ...memoryTools,
+        ...settingsTools,
+        ...(isDemoSession ? [] : contentTools),
+      ],
     });
 
     // === CREATE SERVICES (LOCAL, CLOUD, OR GEMINI) ===
@@ -1103,15 +1837,17 @@ export default defineAgent({
     // before the factory is built — the per-turn learner view comes too
     // late to influence it. Anonymous demo visitors have no saved setting.
     const sessionPersona = isDemoSession ? null : await readPersona(userId, targetLang);
+    trace('services.voice', resolveVoice(sessionPersona?.voice));
 
     const serviceFactory = new ServiceFactory({
       mode: resolvedMode,
       targetLanguage: targetLang,
+      portugueseVariety,
       // A demo connects before the visitor has chosen anything, so
       // targetLang is still the placeholder default — pinning speech
       // recognition to it made the model hear plain English as broken
       // Russian. What they're about to speak is their own language.
-      speechLanguage: languageUndecided ? (user.nativeLanguage || 'en') : undefined,
+      speechLanguage: languageUndecided ? user.nativeLanguage || 'en' : undefined,
       // Same reason as speechLanguage: fixed at connect, so it can't be
       // inherited from a placeholder. One default across demo and app so
       // signing up doesn't change who the user is talking to; a signed-in
@@ -1119,11 +1855,15 @@ export default defineAgent({
       voice: resolveVoice(sessionPersona?.voice),
       userId,
       googleApiKey,
+      // 2026-09-02: BYO per-component overrides (see lib/provider-config.ts).
+      // Mode reconciliation already happened above; the factory's own
+      // guard is a no-op here but stays for direct (non-dashboard) callers.
+      providers: byoProviders,
     });
 
     const mode = serviceFactory.getMode();
 
-    const sttService = isGemini ? undefined : serviceFactory.createSTT();
+    const sttService = isNativeRealtime ? undefined : serviceFactory.createSTT();
 
     // Wire real transcription into the STT node (see GemmaAudioSTT's
     // configureTranscription doc for the three live incidents that led
@@ -1148,17 +1888,24 @@ export default defineAgent({
         if (transcript === null && mode !== 'local-qwen') {
           const maxWords = Math.max(2, Math.round(durationSec * 3));
           transcript = await transcribeAudioWithLocalLLM(
-            [{
-              role: 'user',
-              content: [
-                // Same physical word ceiling the processor's audio messages
-                // carry — the stated bound is what keeps the 12B from
-                // inventing words that couldn't fit in the clip.
-                { type: 'text', text: `[User spoke for ${durationSec.toFixed(2)}s — at most ~${maxWords} words could physically fit in that time. Transcribe only the words you clearly hear; if you can't make out real words, output nothing.]` },
-                { type: 'audio_url', audio_url: { url: audioUri } },
-              ],
-            }],
-            process.env.PROCESSOR_LLM_URL || process.env.LOCAL_LLM_URL || 'http://localhost:8093/v1',
+            [
+              {
+                role: 'user',
+                content: [
+                  // Same physical word ceiling the processor's audio messages
+                  // carry — the stated bound is what keeps the 12B from
+                  // inventing words that couldn't fit in the clip.
+                  {
+                    type: 'text',
+                    text: `[User spoke for ${durationSec.toFixed(2)}s — at most ~${maxWords} words could physically fit in that time. Transcribe only the words you clearly hear; if you can't make out real words, output nothing.]`,
+                  },
+                  { type: 'audio_url', audio_url: { url: audioUri } },
+                ],
+              },
+            ],
+            process.env.PROCESSOR_LLM_URL ||
+              process.env.LOCAL_LLM_URL ||
+              'http://localhost:8093/v1',
             process.env.PROCESSOR_LLM_MODEL || process.env.LOCAL_LLM_MODEL || 'gemma4-12b-it-qat',
             process.env.PROCESSOR_LLM_KEY || process.env.LOCAL_LLM_KEY || '',
             langConfig.name,
@@ -1173,7 +1920,9 @@ export default defineAgent({
         if (transcript) {
           const foreign = findForeignScriptChar(transcript, langConfig.code);
           if (foreign) {
-            console.warn(`[STT] Rejecting transcript with foreign-script char "${foreign}" (target=${langConfig.code}): "${transcript.slice(0, 60)}"`);
+            console.warn(
+              `[STT] Rejecting transcript with foreign-script char "${foreign}" (target=${langConfig.code}): "${transcript.slice(0, 60)}"`,
+            );
             trace('stt.transcript.foreign_script_rejected', transcript.slice(0, 80));
             return null;
           }
@@ -1182,27 +1931,63 @@ export default defineAgent({
       });
     }
     const llmService = await serviceFactory.createLLM();
-    const ttsService = isGemini ? undefined : await serviceFactory.createTTS();
+    const ttsService = isNativeRealtime ? undefined : await serviceFactory.createTTS();
 
     console.log(`[Tutor-ED] Service mode: ${mode}`);
 
     // === WARM UP LOCAL LLM ===
     // llama-swap unloads models after idle TTL; first request after load takes 30s+.
     // Fire a tiny request to wake the model and populate the KV cache before the user speaks.
-    if (!isGemini && mode !== 'audex' && (llmService as any).model) {
-      const warmUrl = process.env.LOCAL_LLM_URL || 'http://localhost:8082/v1';
+    if (!isNativeRealtime && mode !== 'audex' && (llmService as any).model) {
+      // 2026-09-03: BYO endpoints must warm THEIR url — the hardcoded
+      // :8082 default pointed at nothing and the cold llama-swap load then
+      // raced the stuck-watchdog (49s page-in > 40s timeout = killed session).
+      const warmUrl =
+        byoProviders?.llm?.baseUrl || process.env.LOCAL_LLM_URL || 'http://localhost:8082/v1';
       const warmModel = (llmService as any).model;
       console.log(`[Warmup] Warming local LLM: ${warmModel}`);
       fetch(`${warmUrl}/chat/completions`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          // 2026-09-03: cloud BYO endpoints (tokenrouter) 401'd the headerless
+          // ping — warmup silently did nothing. Local llama-swap ignores it.
+          ...(byoProviders?.llm?.apiKey
+            ? { Authorization: `Bearer ${byoProviders.llm.apiKey}` }
+            : {}),
+        },
         body: JSON.stringify({
           model: warmModel,
           messages: [{ role: 'user', content: 'ready' }],
           max_tokens: 1,
         }),
-      }).then(() => console.log(`[Warmup] Local LLM ready`))
+      })
+        .then(() => console.log(`[Warmup] Local LLM ready`))
         .catch((e: any) => console.log(`[Warmup] Failed (non-fatal): ${e.message}`));
+    }
+    // 2026-09-03: warm the BYO TTS too — OmniVoice's first synthesis pays a
+    // ~6.5s voice-model load (measured: 6576ms TTFB cold vs ~420ms warm),
+    // which lands squarely on the greeting the user hears first.
+    if (!isNativeRealtime && mode !== 'audex' && byoProviders?.tts?.baseUrl) {
+      const ttsBase = byoProviders.tts.baseUrl
+        .replace(/\/v1\/audio\/speech\/?$/, '')
+        .replace(/\/$/, '');
+      console.log(`[Warmup] Warming BYO TTS: ${ttsBase}`);
+      fetch(`${ttsBase}/v1/audio/speech`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'omnivoice',
+          input: 'ready',
+          voice: byoProviders.tts.voice || 'default',
+          response_format: 'pcm',
+        }),
+      })
+        .then(async (res) => {
+          await res.arrayBuffer();
+          console.log(`[Warmup] BYO TTS ready`);
+        })
+        .catch((e: any) => console.log(`[Warmup] TTS failed (non-fatal): ${e.message}`));
     }
     // Also warm the supervisor/processor model (think variant) in parallel.
     // 2026-07-17: skip in audex mode — SUPERVISOR_LLM_URL defaults to the
@@ -1211,8 +1996,9 @@ export default defineAgent({
     // but there's no point firing a request known to fail.
     if (mode !== 'audex') {
       const supModel = process.env.SUPERVISOR_LLM_MODEL || process.env.LOCAL_LLM_MODEL;
-      const supUrl = process.env.SUPERVISOR_LLM_URL || process.env.LOCAL_LLM_URL || 'http://localhost:8082/v1';
-      if (supModel && supModel !== ((llmService as any).model)) {
+      const supUrl =
+        process.env.SUPERVISOR_LLM_URL || process.env.LOCAL_LLM_URL || 'http://localhost:8082/v1';
+      if (supModel && supModel !== (llmService as any).model) {
         fetch(`${supUrl}/chat/completions`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1221,13 +2007,17 @@ export default defineAgent({
             messages: [{ role: 'user', content: 'ready' }],
             max_tokens: 1,
           }),
-        }).then(() => console.log(`[Warmup] Supervisor model ready`))
+        })
+          .then(() => console.log(`[Warmup] Supervisor model ready`))
           .catch(() => {});
       }
     }
+    if (!isDemoSession && mode === 'gemini') {
+      configureVisualToolAudio(llmService);
+    }
     trace(
       'services.created',
-      `mode=${mode} stt=${sttService?.constructor?.name || 'none'} llm=${llmService?.constructor?.name || 'none'} tts=${ttsService?.constructor?.name || 'none'}`,
+      `mode=${mode} stt=${sttService?.constructor?.name || 'none'} llm=${llmService?.constructor?.name || 'none'} model=${(llmService as any)?.model || 'unknown'} tts=${ttsService?.constructor?.name || 'none'}`,
     );
     if (sttService) {
       trace('services.stt.capabilities', JSON.stringify((sttService as any).capabilities));
@@ -1244,12 +2034,12 @@ export default defineAgent({
     const sessionConfig: any = {
       agent,
       llm: llmService,
-      userData: { userId },
+      userData: { userId, targetLanguage: targetLang },
       userAwayTimeout: 120, // 2 min — default 15s is too aggressive for language tutoring
     };
 
     // Only add VAD/STT/TTS for non-RealtimeModel modes
-    if (!isGemini) {
+    if (!isNativeRealtime) {
       sessionConfig.vad = ctx.proc.userData.vad as silero.VAD;
       sessionConfig.stt = sttService;
       sessionConfig.tts = ttsService;
@@ -1268,9 +2058,24 @@ export default defineAgent({
       // llm.capabilities.turnDetection is true (confirmed true in our
       // services.llm.capabilities trace).
       sessionConfig.turnDetection = 'realtime_llm';
+      // Native generations can deliver their first audio after the SDK's 10s
+      // TTS default (observed 22.9s). Keep a finite budget without discarding
+      // that late speech. This does not make provider generation faster;
+      // interruption/abort still closes the stream immediately.
+      sessionConfig.forwardAudioIdleTimeout = 30_000;
+      trace('rt.audio_forwarding_budget', 'idleTimeoutMs=30000');
     }
 
-    const session = new voice.AgentSession(sessionConfig);
+    const session = new voice.AgentSession<{ userId: string; targetLanguage: string }>(sessionConfig);
+    // Planner ownership must close before startup awaits, independently of
+    // optional audio/STT lifecycle handlers registered later in entry().
+    session.on(voice.AgentSessionEventTypes.Close, () => {
+      voiceSessionClosed = true;
+      retirePlannerScope('session_closed');
+    });
+    // Provider UserStateChanged can fire again during tool continuations;
+    // it is not a new acoustic turn. Pictures are scoped to their visual ID,
+    // superseded by the next visual, and discarded on closure/turn change.
 
     // === CONVERSATION TRACKING ===
     const history = new ConversationHistory(mode !== 'local-qwen');
@@ -1328,8 +2133,158 @@ export default defineAgent({
     }) as typeof agent.sttNode;
 
     // === HELPERS: instruction refresh ===
-    const refreshInstructions = async () => {
+    const deliverCoachNote = async (
+      note: string,
+      scope: unknown = session.userData,
+      courseHistory = false,
+      qwenInstructions: QwenInstructionSnapshot | null = null,
+    ): Promise<boolean> => {
+      if (voiceSessionClosed || scope !== session.userData) return false;
+      const realtimeSession = (agent as any)._agentActivity?.realtimeSession;
+      if (!realtimeSession) {
+        trace('coach.note.undeliverable', 'no realtimeSession on agent._agentActivity');
+        return false;
+      }
+
+      try {
+        // Gemini's public Live API accepts incremental `clientContent`
+        // messages with turnComplete=false. The LiveKit Google plugin
+        // deliberately disables its managed updateChatCtx() path for
+        // gemini-3.1, because it cannot represent message removal, but that
+        // capability flag does not mean the underlying WebSocket cannot
+        // accept an append-only content event.
+        if (isQwenRealtime) {
+          // The accepted refresh already built the complete immutable prompt,
+          // including the tool wrapper. Reading again here can restore history
+          // that a newer refresh retracted while that second read was pending.
+          if (
+            !qwenInstructions ||
+            qwenInstructions.scope !== scope ||
+            qwenInstructions.version !== instructionRefreshVersion
+          ) {
+            return false;
+          }
+          qwenInstructionSendsInFlight++;
+          try {
+            await realtimeSession.updateInstructions(qwenInstructions.instructions);
+          } finally {
+            qwenInstructionSendsInFlight--;
+          }
+          if (
+            voiceSessionClosed || scope !== session.userData ||
+            qwenInstructions.version !== instructionRefreshVersion
+          ) {
+            return false;
+          }
+          enqueuedQwenInstructionVersion = qwenInstructions.version;
+          if (!courseHistory) {
+            observeSrsSelection(
+              qwenInstructions.selection
+                ? { ...qwenInstructions.selection, deliveryPath: 'instruction_update' }
+                : null,
+              true,
+            );
+          }
+          trace('coach.note.instructions_updated', note);
+        } else if (isGemini || (llmService as any)?.capabilities?.midSessionChatCtxUpdate === false) {
+          // Never route private coach notes through Google's managed context
+          // updater: a pending interrupt can forward them as realtime_input.
+          // This applies to 3.8 as well, despite its mutable-chat capability.
+          // Acceptance is local enqueueing, not proof the model applied it.
+          await realtimeSession.sendClientEvent({
+            type: 'content',
+            value: {
+              turns: [{ role: 'user', parts: [{ text: note }] }],
+              turnComplete: false,
+            },
+          });
+          if (voiceSessionClosed || scope !== session.userData) return false;
+          trace('coach.note.injected_direct', note);
+        } else {
+          const ctx = realtimeSession.chatCtx;
+          ctx.addMessage({ role: 'user', content: note });
+          await realtimeSession.updateChatCtx(ctx);
+          if (voiceSessionClosed || scope !== session.userData) return false;
+          trace('coach.note', note);
+        }
+        if (voiceSessionClosed || scope !== session.userData) return false;
+        if (!courseHistory) {
+          lastCoachNote = note;
+          if (!isQwenRealtime) observeSrsSelection(srsNoteSelections.get(note) ?? null, true);
+        }
+        return true;
+      } catch (error) {
+        trace('coach.note.delivery_failed', String(error).slice(0, 240));
+        return false;
+      }
+    };
+
+    // === HELPERS: instruction refresh ===
+    const flushPendingCoachNotes = async () => {
+      if (voiceSessionClosed || agentBusySince !== null) return;
+      let qwenDeliveryAttempted = false;
+      const send = (...args: Parameters<typeof deliverCoachNote>) => {
+        if (isQwenRealtime) qwenDeliveryAttempted = true;
+        return deliverCoachNote(...args);
+      };
+      const flushOrdinary = async () => {
+        if (ordinaryCoachNoteSending) return;
+        ordinaryCoachNoteSending = true;
+        try {
+          while (!voiceSessionClosed && agentBusySince === null && pendingCoachNote) {
+            // Reserve before awaiting. A concurrent refresh can replace the
+            // pending slot, but cannot send this packet a second time.
+            const packet = pendingCoachNote;
+            pendingCoachNote = null;
+            if (packet.scope !== session.userData || packet.note === lastCoachNote) continue;
+            if (isQwenRealtime && packet.qwenInstructions?.version !== instructionRefreshVersion) {
+              continue;
+            }
+            const delivered = await send(packet.note, packet.scope, false, packet.qwenInstructions);
+            if (!delivered && !voiceSessionClosed && packet.scope === session.userData && !pendingCoachNote) {
+              pendingCoachNote = packet;
+              break; // Retry on a later idle/refresh, never a tight failure loop.
+            }
+            // Drain newer guidance in order. A failed/stale packet must never
+            // replace it or publish dedup state in another language epoch.
+          }
+        } finally {
+          ordinaryCoachNoteSending = false;
+        }
+      };
+      const scope = session.userData;
+      const qwenInstructions = isQwenRealtime ? acceptedQwenInstructions : null;
+      // Both lanes reserve independently; a slow ordinary enqueue must not
+      // hold history replacement/retraction hostage.
+      await Promise.all([
+        flushOrdinary(),
+        courseResearchRefresh.flush((note) => send(note, scope, true, qwenInstructions)),
+      ]);
+      // Ordinary/history dedup describes their content, not whether this full
+      // accepted prompt reached Qwen. Retry it even if both lanes discarded
+      // their notes. Do not retry a failed attempt twice on the same flush or
+      // duplicate an enqueue whose completion is still pending.
+      if (
+        !voiceSessionClosed &&
+        isQwenRealtime &&
+        !qwenDeliveryAttempted &&
+        qwenInstructionSendsInFlight === 0 &&
+        agentBusySince === null &&
+        scope === session.userData &&
+        qwenInstructions?.version === instructionRefreshVersion &&
+        enqueuedQwenInstructionVersion !== qwenInstructions.version
+      ) {
+        await send('Retry accepted Qwen instructions', scope, true, qwenInstructions);
+      }
+    };
+
+    const refreshInstructions = async (isOwnerCurrent: () => boolean = () => true) => {
+      if (voiceSessionClosed || !isOwnerCurrent()) return false;
       trace('instructions.refresh');
+      const scope = session.userData;
+      const version = ++instructionRefreshVersion;
+      const isRefreshCurrent = () => !voiceSessionClosed && isOwnerCurrent()
+        && version === instructionRefreshVersion && scope === session.userData;
       // 2026-07-12: this used to hand-set `_instructions` and push it
       // through `agent.updateChatCtx()`. For a RealtimeModel session (see
       // agent_activity.ts's updateChatCtx), that path calls
@@ -1344,14 +2299,63 @@ export default defineAgent({
       // dispatches to `realtimeSession.updateInstructions()` for RealtimeModel
       // sessions (instructions-only, no chat-item churn) and to the normal
       // in-place instructions patch otherwise — correct for both modes.
-      await agent.updateInstructions(await buildDynamicInstructions());
+      const observation: { selection: SrsSelection | null; context: PromptContext | null } = { selection: null, context: null };
+      const instructions = await buildDynamicInstructions((selection, context) => { observation.selection = selection; observation.context = context; }, isRefreshCurrent);
+      if (voiceSessionClosed || !isOwnerCurrent() || scope !== session.userData || version !== instructionRefreshVersion) return false;
+      let instructionsDelivered = false;
+      const canUpdateInstructions = !isNativeRealtime || isQwenRealtime ||
+        (llmService as any)?.capabilities?.midSessionInstructionsUpdate === true;
+      if (isQwenRealtime) qwenInstructionSendsInFlight++;
+      try {
+        if (canUpdateInstructions) {
+          await agent.updateInstructions(instructions);
+          instructionsDelivered = true;
+        } else {
+          // Gemini's updateInstructions marks the websocket for restart; it
+          // is not an inert unsupported call. Refreshing during startup can
+          // lose the greeting, and during speech can discard a live turn.
+          // Keep the connect-time contract and use the existing coach lane.
+          trace('instructions.refresh.context_only', 'provider system instructions are immutable');
+        }
+      } catch (error) {
+        if (!isQwenRealtime) throw error;
+        // Retain this accepted snapshot for the existing retry lanes. Failed
+        // transport enqueueing must not publish delivery/selection markers.
+        trace('coach.note.delivery_failed', String(error).slice(0, 240));
+      } finally {
+        if (isQwenRealtime) qwenInstructionSendsInFlight--;
+      }
+      if (voiceSessionClosed || !isOwnerCurrent() || scope !== session.userData || version !== instructionRefreshVersion) return false;
+      const qwenInstructions = isQwenRealtime
+        ? { instructions, selection: observation.selection, scope, version }
+        : null;
+      if (isQwenRealtime) acceptedQwenInstructions = qwenInstructions;
+      lastPromptContext = observation.context;
+      if (instructionsDelivered) {
+        if (isQwenRealtime) enqueuedQwenInstructionVersion = version;
+        if (!srsSessionStarted) startupSrsSelection = observation.selection;
+        else if (!isNativeRealtime || isQwenRealtime) {
+          observeSrsSelection(
+            observation.selection
+              ? { ...observation.selection, deliveryPath: 'instruction_update' }
+              : null,
+            true,
+          );
+        }
+      }
+      if (!isNativeRealtime && observation.context) {
+        courseResearchRefresh.seed(observation.context.courseExposure);
+      }
 
-      // Under a realtime model that call is inert by design: Gemini Live
-      // takes its system instruction once, in the setup message, and the
-      // plugin's updateInstructions() only marks the session for restart.
-      // So the adaptive tail (planner nudge, frontier words, error
+      // Gemini Live takes its system instruction once, in the setup message.
+      // Avoid updateInstructions-driven restarts above. Its adaptive tail
+      // (planner nudge, frontier words, error
       // treatment, mix line) has to travel as conversation instead —
-      // updateChatCtx DOES deliver mid-session. Without this the whole
+      // updateChatCtx delivers only on models advertising mutable chat context.
+      // Gemini 3.1 rejects this path; do not confuse a no-op with delivery.
+      // deliverCoachNote always selects the non-turn-completing direct lane
+      // for Gemini, independently of midSessionChatCtxUpdate.
+      // Without a supported transport the whole
       // adaptive loop runs, logs, and changes nothing the learner hears.
       //
       // It goes to the realtime session directly rather than through
@@ -1359,9 +2363,29 @@ export default defineAgent({
       // copy first and hands Gemini a diff containing a removal it can't
       // honour. Building on the plugin's own chat context instead makes
       // the diff exactly one added message.
-      if (isGemini && lastPromptContext) {
-        const note = buildCoachNote(lastPromptContext, lastCoachNote);
+      if (isNativeRealtime && observation.context) {
+        if (!srsSessionStarted && instructionsDelivered) {
+          courseResearchRefresh.seed(observation.context.courseExposure);
+        } else {
+          courseResearchRefresh.observe(observation.context.courseExposure);
+        }
+        // A new snapshot can restore the last delivered guidance while a
+        // different packet is queued/in flight. Deduplicate only at a stable
+        // boundary; the sender also checks after draining the earlier packet.
+        const note = buildCoachNote(
+          observation.context,
+          ordinaryCoachNoteSending || pendingCoachNote ? null : lastCoachNote,
+          // The system prompt this session connected with already carries
+          // that persona; only a changed style earns a coach-note slot.
+          connectedPromptContext,
+        );
         if (note) {
+          if (observation.selection && srsInsightsEnabled()) {
+            const snapshot = selectionForPayload(observation.selection, note, coachToolEnabled ? 'coach_tool' : 'coach_note');
+            srsNoteSelections.set(note, snapshot);
+            if (srsNoteSelections.size > 64) srsNoteSelections.delete(srsNoteSelections.keys().next().value!);
+            observeSrsSelection(snapshot, false);
+          }
           // 2026-08-04: this read `_activity`, which has NEVER existed on
           // the SDK's Agent - the field is `_agentActivity` in both
           // @livekit/agents 1.2.3 and 1.5.0 (see agent.js's
@@ -1374,18 +2398,29 @@ export default defineAgent({
           // mid-call (the system prompt is frozen at connect), the tutor
           // was effectively running on its opening prompt all session.
           // The failure is now traced instead of swallowed.
-          const realtimeSession = (agent as any)._agentActivity?.realtimeSession;
-          if (realtimeSession) {
-            lastCoachNote = note;
-            const ctx = realtimeSession.chatCtx;
-            ctx.addMessage({ role: 'user', content: note });
-            await realtimeSession.updateChatCtx(ctx);
-            trace('coach.note', note);
+          if (coachToolEnabled) {
+            coachContext.update(note);
+            trace(
+              'coach.note.cached',
+              `version=${coachContext.read().version}; awaits model tool call`,
+            );
           } else {
-            trace('coach.note.undeliverable', 'no realtimeSession on agent._agentActivity');
+            // Refreshes can run after the learner's turn has already caused
+            // Gemini to start speaking. Queue the packet for the next idle
+            // boundary rather than mutating an active Live API turn.
+            pendingCoachNote = { note, scope, qwenInstructions };
+            if (agentBusySince !== null) {
+              trace('coach.note.queued', `busy=${Date.now() - agentBusySince}ms ${note}`);
+            }
           }
         }
+        // History uses this changed-only lane even when ordinary guidance
+        // uses the optional model-pulled coach tool cache.
+        await flushPendingCoachNotes();
       }
+      // Local snapshot acceptance only: enqueue/provider application have
+      // separate receipts. Supersession is not successful publication.
+      return isRefreshCurrent();
     };
 
     // Single place that actually moves a session to another language, so
@@ -1396,54 +2431,128 @@ export default defineAgent({
     async function applyTargetLanguage(
       newLang: string,
       source: 'trigger' | 'tool',
-    ): Promise<boolean> {
+    ): Promise<LanguageApplyResult> {
+      if (voiceSessionClosed) return { ok: false, reason: 'failed' };
+      const originalScope = session.userData;
       const resolved = resolveLanguageConfig(newLang);
       if (!resolved) {
         console.warn(`[Lang:${source}] Unsupported language: ${newLang}`);
-        return false;
+        return { ok: false, reason: 'unsupported' };
       }
-      if (newLang === targetLang && !languageUndecided) return false;
+      if (newLang === targetLang && !languageUndecided) return { ok: false, reason: 'same' };
+      if (!isDemoSession && isSameLanguagePair(newLang, user?.nativeLanguage)) {
+        console.warn(`[Lang:${source}] Refusing switch to the learner's native language (${newLang})`);
+        return { ok: false, reason: 'native' };
+      }
 
-      const newConfig = resolved;
+      const newConfig = withPortugueseVariety(resolved, portugueseVariety);
+      const previousName = langConfig.name;
+      let savedToAccount: boolean;
+      let accountLanguage: string | null | undefined;
       try {
-        await db.update(users).set({ targetLanguage: newLang }).where(eq(users.id, userId));
-        console.log(`[Lang:${source}] Language set: ${targetLang} → ${newLang}`);
+        const committed = await commitTargetLanguage(db, userId, accountTargetLanguage, newLang, {
+          allowNative: isDemoSession,
+        });
+        savedToAccount = committed.savedToAccount;
+        accountLanguage = committed.accountLanguage;
+        if (voiceSessionClosed || originalScope !== session.userData) return { ok: false, reason: 'failed' };
+        // Advance the session's expected account value only on a real save.
+        // After a rival (dashboard) edit the stale expectation is kept on
+        // purpose, so every later voice switch in this call also stays
+        // session-only: the dashboard choice is never overwritten implicitly
+        // (integration review 2026-11-15).
+        if (savedToAccount) accountTargetLanguage = newLang;
+        console.log(
+          `[Lang:${source}] Language set: ${targetLang} → ${newLang}` +
+            (savedToAccount ? '' : ' (this conversation only: account language changed elsewhere, left as is)'),
+        );
       } catch (err) {
         console.error(`[Lang:${source}] Failed to update DB:`, err);
-        return false;
+        return { ok: false, reason: 'failed' };
       }
 
       const wasUndecided = languageUndecided;
       targetLang = newLang;
+      // Replace, don't mutate: pending tools/refreshes retain the old identity.
+      session.userData = { ...session.userData, targetLanguage: newLang };
+      retirePlannerScope('language_changed');
+      lastProcessorRun = null;
+      const plannerSignalScope = session.userData;
+      const isLanguageCurrent = () => !voiceSessionClosed && plannerSignalScope === session.userData;
+      runningSummary = '';
+      instructionRefreshVersion++;
+      acceptedQwenInstructions = null;
+      pendingCoachNote = null;
+      lastCoachNote = null;
+      lastPromptContext = null;
+      courseResearchRefresh.switchLanguage(newLang);
       langConfig = newConfig;
       languageUndecided = false;
+      sessionTargetOnly = false;
 
       // Update TTS voice to match the new language
       const ttsService = session.tts as any;
       if (ttsService?.updateVoice) {
-        ttsService.updateVoice(newConfig.tts.omnivoiceVoice || 'auto', newConfig.tts.omnivoiceLanguage || newLang);
-      } else if (!isGemini) {
-        console.warn(`[Lang:${source}] TTS does not support updateVoice — voice will stay as the old language`);
+        ttsService.updateVoice(
+          newConfig.tts.omnivoiceVoice || 'auto',
+          newConfig.tts.omnivoiceLanguage || newLang,
+        );
+      } else if (!isNativeRealtime) {
+        console.warn(
+          `[Lang:${source}] TTS does not support updateVoice — voice will stay as the old language`,
+        );
       }
 
       // Now that the language is real, open the intake record against it.
       if (wasUndecided) {
         await saveOnboardingData(userId, newLang, {}).catch((err: any) =>
-          console.warn('[Lang] Could not open onboarding row:', err?.message));
+          console.warn('[Lang] Could not open onboarding row:', err?.message),
+        );
+        if (!isLanguageCurrent()) return { ok: false, reason: 'failed' };
       }
 
-      await refreshDbContext();
+      // Demo sessions start with an English placeholder before the learner
+      // names the language they want. Reload every target-scoped onboarding
+      // input after that choice; otherwise the first real prompt can retain
+      // the placeholder language's ladder, intake answers, and level.
+      const nextOnboarding = await getOnboardingState(userId, newLang);
+      if (!isLanguageCurrent()) return { ok: false, reason: 'failed' };
+      const nextInOnboarding = !nextOnboarding?.isComplete;
+      const nextLadder = nextInOnboarding ? await getOnboardingLadder(newLang) : [];
+      if (!isLanguageCurrent()) return { ok: false, reason: 'failed' };
+      const freshLanguageEstimate = await inferLevel(userId, newLang);
+      if (!isLanguageCurrent()) return { ok: false, reason: 'failed' };
+      onboardingState = nextOnboarding;
+      inOnboarding = nextInOnboarding;
+      onboardingLadder = nextLadder;
+      teachingContext = resolveTeachingContext({ languageCode: newLang, estimate: freshLanguageEstimate, onboarding: onboardingState });
+      userLevel = teachingContext.level;
+
+      await refreshDbContext(isLanguageCurrent);
+      if (!isLanguageCurrent()) return { ok: false, reason: 'failed' };
       invalidateLearnerView(userId, newLang);
-      setNudge(wasUndecided
-        // First answer of a demo, not a change of mind — there is nothing
-        // to switch away from, and framing it as a switch would have the
-        // tutor apologise for a language the visitor never asked for.
-        ? `They just told you they want to learn ${newConfig.name}. React with delight IN THEIR OWN LANGUAGE, then hand them exactly ONE short ${newConfig.name} phrase with its meaning in the same breath, and get them saying it. Assume they understand no ${newConfig.name} at all yet — a full sentence of it right now is noise to them, not a welcome. No more setup questions.`
-        : `The user just asked to switch to ${newConfig.name}. Switch immediately, no pushback — don't question it, joke about it, or make them justify it. That's not a teaching moment, it's a request to honor. Greet them warmly in ${newConfig.name} right now and find out what they know.`);
-      await refreshInstructions();
-      pendingSignals.push('language_changed');
-      updatePlanNow('user_request').catch(() => {});
-      return true;
+      setNudge(
+        buildLanguageSwitchedNote({
+          newName: newConfig.name,
+          previousName,
+          nativeName: usersNativeLanguage,
+          firstChoice: wasUndecided,
+          savedToAccount,
+          accountName: accountLanguage ? resolveLanguageConfig(accountLanguage)?.name : null,
+        }),
+      );
+      await refreshInstructions(isLanguageCurrent);
+      if (!isLanguageCurrent()) return { ok: false, reason: 'failed' };
+      if (queuePlannerSignal('language_changed', plannerSignalScope)) {
+        updatePlanNow('user_request').catch(() => {});
+      }
+      if (!isDemoSession) {
+        chatCards.show({
+          kind: 'settings_change', scope: savedToAccount ? 'saved' : 'session', languageCode: newLang,
+          languageName: newConfig.name, changes: [{ key: 'language', from: previousName, to: newConfig.name }],
+        });
+      }
+      return { ok: true, savedToAccount, firstChoice: wasUndecided, accountLanguage };
     }
 
     // === SUPERVISOR (background planner) ===
@@ -1454,18 +2563,24 @@ export default defineAgent({
     let cachedNotes = '';
     let cachedSessions = '';
     let lastSessionHint: string | null = null;
-    let lastSessionGapHours: number | null = null;
+    let lastSessionEndedAt: Date | null = null;
     let dbContextAt = 0;
 
-    const refreshDbContext = async () => {
+    const refreshDbContext = async (isOwnerCurrent: () => boolean = () => true) => {
+      const scope = session.userData;
+      const language = targetLang;
+      const revision = plannerContextRevision;
+      const request = ++plannerCacheRequest;
+      const current = () => !voiceSessionClosed && isOwnerCurrent() && scope === session.userData && language === targetLang
+        && revision === plannerContextRevision && request === plannerCacheRequest;
+      if (!current()) return false;
+      try {
       const [dbContext, notes, sessions] = await Promise.all([
-        ContextManager.getInitialContext(userId),
+        ContextManager.getInitialContext(userId, { language, isCurrent: current }),
         ContextManager.getNotesContext(userId),
-        ContextManager.getSummariesContext(userId, targetLang),
+        ContextManager.getSummariesContext(userId, language),
       ]);
-      cachedDbContext = dbContext;
-      cachedNotes = notes;
-      cachedSessions = sessions;
+      if (!current()) return false;
       // 2026-06-25: pull the most-recent session's nextSessionHint so the
       // greeting can use it. Without this the agent opens every session
       // with the same hardcoded greeting — even if the previous session
@@ -1473,17 +2588,23 @@ export default defineAgent({
       // 2026-07-02: scoped to targetLang — this used to pull the most
       // recent session across ALL languages, so a Russian session's hint
       // could open a Portuguese session.
-      const recent = await ContextManager.getRecentSummaries(userId, targetLang, 1);
+      const recent = await ContextManager.getRecentSummaries(userId, language, 1);
+      if (!current()) return false;
+      cachedDbContext = dbContext;
+      cachedNotes = notes;
+      cachedSessions = sessions;
       const last = recent[0];
-      if (last) {
-        lastSessionHint = last.nextSessionHint ?? null;
-        if (last.endedAt) {
-          lastSessionGapHours = Math.round(
-            (Date.now() - new Date(last.endedAt).getTime()) / 3_600_000,
-          );
-        }
-      }
+      lastSessionHint = last?.nextSessionHint ?? null;
+      lastSessionEndedAt = last?.endedAt ? new Date(last.endedAt) : null;
       dbContextAt = Date.now();
+      plannerCacheRevision = revision;
+      plannerCacheOwner = scope;
+      plannerCacheLanguage = language;
+      return true;
+      } catch (error) {
+        if (!current()) return false;
+        throw error;
+      }
     };
 
     // Warm the cache at session start
@@ -1495,73 +2616,66 @@ export default defineAgent({
     // nextSessionHint + gap foregrounded in the system prompt so the
     // agent naturally picks up where it left off. The greeting line
     // itself comes from the persona + hint, not a template.
-    greetingContext = lastSessionHint
-      ? lastSessionGapHours !== null && lastSessionGapHours >= 24
-        ? `Last session was ${Math.round(lastSessionGapHours / 24)} day(s) ago. You had planned to focus on: ${lastSessionHint}. Start with a warmup of that before anything new.`
-        : lastSessionGapHours !== null && lastSessionGapHours >= 1
-          ? `Last session was ${lastSessionGapHours} hour(s) ago. You had planned to focus on: ${lastSessionHint}. Pick that up.`
-          : `Last session just ended. You had planned to focus on: ${lastSessionHint}. Continue from there.`
+    // When the most recent session is still unsummarized, an older summary's
+    // hint is not "last session" and must not open this one.
+    greetingContext = startupMemory.source === 'pending'
+      ? null
+      : lastSessionHint
+      ? formatPriorSessionHint(lastSessionHint, lastSessionEndedAt, new Date())
       : null;
 
     // === HELPERS: supervisor trigger handling ===
     // Called after processor runs. Handles immediate-action triggers
     // detected by the processor (language change, difficulty adjustment,
     // goal change, session feedback) without waiting for the planner timer.
-    const handleSupervisorTriggers = async (triggers: any[]) => {
-      // Reverse map: language name → ISO code (for fallback reclassification)
-      const langNameToCode: Record<string, string> = {
-        english: 'en', russian: 'ru', spanish: 'es', french: 'fr',
-        portuguese: 'pt', arabic: 'ar', german: 'de', chinese: 'zh',
-        japanese: 'ja', korean: 'ko', italian: 'it', dutch: 'nl',
-      };
-
+    const languageCandidates = new LanguageCandidateLedger();
+    const handleSupervisorTriggers = async (triggers: any[], plannerSignalScope: typeof session.userData) => {
+      // A processor completion belongs to its original turn, not the scope
+      // that happens to be active when the asynchronous result arrives.
+      const language = targetLang;
+      const isCurrent = () => !voiceSessionClosed && plannerSignalScope === session.userData && language === targetLang;
+      if (!isCurrent()) return;
       for (const trigger of triggers) {
-        // Fallback: if goal_change value matches a language name, reclassify as language_change
-        if (trigger.type === 'goal_change' && trigger.value) {
-          const langCode = langNameToCode[trigger.value.toLowerCase()];
-          if (langCode && langCode !== targetLang) {
-            console.log(`[Trigger] Reclassifying goal_change→language_change: ${trigger.value} → ${langCode}`);
-            trigger.type = 'language_change';
-            trigger.value = langCode;
-          }
-        }
-
+        if (!isCurrent()) return;
         emitEvent('supervisor.trigger', trigger as any);
         console.log(`[Trigger] ${trigger.type}: ${trigger.value || trigger.reason || ''}`);
 
-        if (trigger.type === 'language_change' && trigger.value) {
-          let newLang = trigger.value;
-
-          // The 12B fumbles the value field: live 2026-07-03 its reason
-          // said "user explicitly asked to learn Portuguese" while value
-          // was "ru" — the CURRENT language — so the switch was a ru→ru
-          // no-op and the conversation agent riffed a refusal. When the
-          // value is a no-op, recover the intent from the reason text:
-          // the one supported language it names that is neither the
-          // current target nor the learner's native language (those two
-          // appear in context phrases like "English-to-Russian learner").
-          if (newLang === targetLang) {
-            const reason = (trigger.reason || '').toLowerCase();
-            const candidates = Object.entries(LANGUAGES).filter(([code, cfg]) => {
-              if (code === targetLang || code === (user.nativeLanguage || 'en')) return false;
-              const tokens = cfg.name.toLowerCase().match(/[a-z]{4,}/g) || [];
-              return tokens.some((t) => reason.includes(t));
-            });
-            if (candidates.length === 1) {
-              newLang = candidates[0]![0];
-              console.log(`[Trigger] language_change value was a no-op (${targetLang}→${targetLang}); recovered "${newLang}" from trigger reason`);
-            } else {
-              console.warn(`[Trigger] language_change is a no-op (already ${targetLang}) and reason names ${candidates.length} other languages — skipping`);
-              continue;
-            }
-          }
-
-          const switched = await applyTargetLanguage(newLang, 'trigger');
-          if (!switched) continue;
+        // language_change (and a goal_change that only names a language) is a
+        // candidate, not a switch: the processor sees one utterance and has
+        // mistaken "What about Russian?" for a request. The tutor's
+        // set_target_language tool owns switching; see lib/language-switch.ts.
+        if (trigger.type === 'language_change' || trigger.type === 'goal_change') {
+          const routed = await routeLanguageTrigger(
+            trigger,
+            {
+              currentTarget: targetLang,
+              currentName: langConfig.name,
+              nativeLanguage: user.nativeLanguage,
+              isDemoSession,
+              languageUndecided,
+              // Qwen realtime forwards only the allowlisted language tool,
+              // and only when LINGLANG_QWEN_REALTIME_TOOLS is explicitly on (opt-in).
+              toolAvailable: !isQwenRealtime || qwenRealtimeToolsEnabled(),
+            },
+            {
+              apply: (code) => applyTargetLanguage(code, 'trigger'),
+              advise: async (note, code) => {
+                trace('language.candidate', code);
+                setNudge(note);
+                await refreshInstructions(isCurrent);
+              },
+              ledger: languageCandidates,
+              log: (message) => console.log(message),
+            },
+          );
+          // A successful switch intentionally retires this entire old batch.
+          if (!isCurrent()) return;
+          if (routed !== 'not-language') continue;
         }
 
         if (trigger.type === 'difficulty_adjustment' && trigger.value) {
           const direction = trigger.value;
+          if (direction !== 'easier' && direction !== 'harder') continue;
 
           // Comprehensible-input throttle: "easier" also drops the
           // language-mix target a notch so the complaint has a mechanical,
@@ -1570,66 +2684,88 @@ export default defineAgent({
           if (direction === 'easier' && mixThrottleNotches < MAX_THROTTLE_NOTCHES) {
             mixThrottleNotches++;
             cleanRunsSinceThrottle = 0;
-            console.log(`[Trigger] Mix throttle: notch ${mixThrottleNotches} — reducing target-language share`);
+            console.log(
+              `[Trigger] Mix throttle: notch ${mixThrottleNotches} — reducing target-language share`,
+            );
             trace('mix.throttle', `notches=${mixThrottleNotches}`);
           } else if (direction === 'harder' && mixThrottleNotches > 0) {
             mixThrottleNotches--;
             trace('mix.throttle', `notches=${mixThrottleNotches} (released by harder)`);
           }
 
-          try {
-            const currentLevel = user.proficiencyLevel || 'beginner';
-            const levels = ['beginner', 'intermediate', 'advanced'];
-            const idx = levels.indexOf(currentLevel);
-            const newIdx = direction === 'easier' ? Math.max(0, idx - 1) : Math.min(levels.length - 1, idx + 1);
-            const newLevel = levels[newIdx];
-            if (newLevel !== currentLevel) {
-              await db.update(users).set({ proficiencyLevel: newLevel }).where(eq(users.id, userId));
-              user.proficiencyLevel = newLevel;
-              console.log(`[Trigger] Difficulty: ${currentLevel} → ${newLevel}`);
-              setNudge(`Adjusted difficulty to ${newLevel}. Adapt your teaching accordingly.`);
-              await refreshInstructions();
-            }
-          } catch (err) {
-            console.error(`[Trigger] Difficulty adjustment failed:`, err);
-          }
-          // The throttle notch must reach the prompt even when the coarse
-          // proficiency level was already at its floor/ceiling (the branch
-          // above only refreshes on a level change).
-          await refreshInstructions();
+          // A session-local support request is not a proficiency assessment.
+          // Keep the existing support throttle, but never rewrite the learner's
+          // profile or label them a beginner because they asked for clarity.
+          setNudge(direction === 'easier'
+            ? 'For the current exchange, simplify the wording and offer brief native-language help if wanted. Follow their next request; this does not change their level.'
+            : 'For the current exchange, offer a more challenging response within their topic. Follow their next request; this does not change their level.');
+          trace('difficulty.support', `${direction}; session-local; stored proficiency unchanged`);
+          await refreshInstructions(isCurrent);
+          if (!isCurrent()) return;
         }
 
         if (trigger.type === 'goal_change' && trigger.value) {
-          setNudge(`The user wants to focus on: ${trigger.value}. Adjust your teaching to cover this topic.`);
-          await refreshInstructions();
-          pendingSignals.push('goal_changed');
+          setNudge(
+            `The user wants to focus on: ${trigger.value}. Adjust your teaching to cover this topic.`,
+          );
+          await refreshInstructions(isCurrent);
+          if (!isCurrent()) return;
+          queuePlannerSignal('goal_changed', plannerSignalScope);
         }
 
         if (trigger.type === 'onboarding_signal' && trigger.value) {
           try {
             const data = JSON.parse(trigger.value);
-            await saveOnboardingData(userId, targetLang, {
+            const signalLang = targetLang;
+            await saveOnboardingData(userId, signalLang, {
               priorStudy: data.priorStudy,
               studyDetails: data.studyDetails,
               goals: data.goals,
               goalDetails: data.goalDetails,
               selfRatedLevel: data.selfRatedLevel,
             });
+            if (!isCurrent()) return;
             trace('onboarding.signal.saved', trigger.value.substring(0, 120));
             console.log(`[Onboarding] Signal saved: ${trigger.value.substring(0, 80)}`);
+            const signalState = await getOnboardingState(userId, signalLang);
+            // Presentation only; never publish an old language's report after a switch.
+            if (!isCurrent()) return;
+            if (targetLang === signalLang) {
+              onboardingState = signalState;
+              // Reuse this language's evidence snapshot: inferLevel can write proficiency.
+              teachingContext = {
+                ...resolveTeachingContext({
+                  languageCode: signalLang,
+                  estimate: {
+                    level: teachingContext.evidenceLevel,
+                    confidence: teachingContext.evidenceConfidence,
+                    source: teachingContext.source === 'manual' ? 'manual' : 'inferred',
+                  },
+                  onboarding: onboardingState,
+                  preferredStart: teachingContext.source === 'preferred_start'
+                    ? { languageCode: signalLang, level: teachingContext.level } : undefined,
+                }),
+                evidenceBasis: teachingContext.evidenceBasis,
+              };
+              userLevel = teachingContext.level;
+              await refreshInstructions(isCurrent);
+              if (!isCurrent()) return;
+            }
           } catch (err) {
-            console.warn('[Onboarding] Failed to parse onboarding_signal value:', err);
+            console.warn('[Onboarding] Failed to save or refresh onboarding_signal:', err);
           }
         }
 
         if (trigger.type === 'session_feedback') {
-          pendingSignals.push('user_feedback');
+          queuePlannerSignal('user_feedback', plannerSignalScope);
           // Signal-driven wrapup (§3): the only way into wrapup phase is
           // explicit evidence the user is done — never turn count alone.
           if (trigger.value === 'wants_to_end' && !forcedWrapup) {
             forcedWrapup = true;
             trace('session.wrapup.triggered', trigger.reason || 'wants_to_end');
-            await refreshInstructions();
+            showRecap('wrapup');
+            await refreshInstructions(isCurrent);
+            if (!isCurrent()) return;
           }
         }
 
@@ -1641,13 +2777,15 @@ export default defineAgent({
           if (requested === 'review' || requested === 'new' || requested === 'mixed') {
             sessionMode = requested;
             trace('session.mode_change', requested);
-            const modeLine = requested === 'review'
-              ? `The user asked to focus on review — work only with due/known words for now, no new material, until they say otherwise.`
-              : requested === 'new'
-                ? `The user asked for new material — lead with new words for now, still weave in due words when they fit.`
-                : `The user asked to go back to normal pacing.`;
+            const modeLine =
+              requested === 'review'
+                ? `The user asked to focus on review — work only with due/known words for now, no new material, until they say otherwise.`
+                : requested === 'new'
+                  ? `The user asked for new material — lead with new words for now, still weave in due words when they fit.`
+                  : `The user asked to go back to normal pacing.`;
             setNudge(modeLine);
-            await refreshInstructions();
+            await refreshInstructions(isCurrent);
+            if (!isCurrent()) return;
           } else {
             console.warn(`[Trigger] session_mode_change: unrecognized value "${trigger.value}"`);
           }
@@ -1661,10 +2799,14 @@ export default defineAgent({
             console.error('[Trigger] curriculum_advance failed:', err);
             return null;
           });
+          if (!isCurrent()) return;
           if (advancedChunkId) {
             trace('curriculum.advanced', `chunkId=${advancedChunkId} reason=user_request`);
-            setNudge(`The user asked to move on from the current material — they said they know it or want to skip ahead. Honor it immediately, no pushback, and pick up the next topic naturally.`);
-            await refreshInstructions();
+            setNudge(
+              `The user asked to move on from the current material — they said they know it or want to skip ahead. Honor it immediately, no pushback, and pick up the next topic naturally.`,
+            );
+            await refreshInstructions(isCurrent);
+            if (!isCurrent()) return;
           }
         }
 
@@ -1672,294 +2814,621 @@ export default defineAgent({
         if (trigger.type === 'persona_update' && trigger.value) {
           const personaPatch = parsePersonaRequest(trigger.value);
           if (personaPatch) {
-            personaPatch.source = 'user_voice';
-            await writePersona(userId, targetLang, personaPatch);
+            // Processor output is an inference, not an authenticated user setting.
+            personaPatch.source = 'supervisor';
+            await writePersona(userId, language, personaPatch);
+            if (!isCurrent()) return;
             invalidateLearnerView(userId, targetLang);
-            setNudge(`The user asked to adjust the teaching style: "${trigger.value}". Acknowledge briefly and adapt.`);
-            await refreshInstructions();
+            setNudge(
+              `The user asked to adjust the teaching style: "${trigger.value}". Acknowledge briefly and adapt.`,
+            );
+            await refreshInstructions(isCurrent);
+            if (!isCurrent()) return;
             trace('trigger.persona_update', JSON.stringify(personaPatch));
           }
         }
       }
     };
 
-    const updatePlanNow = async (reason: string) => {
-      try {
-      const now = Date.now();
-      trace('planner.update.start', `reason=${reason}`);
-      const cooldownMs = Number(process.env.PLAN_COOLDOWN_MS || 30_000);
-      if (lastPlanAt && now - lastPlanAt < cooldownMs && reason !== 'user_request') {
-        trace('planner.update.skipped', `reason=${reason} cooldownMs=${cooldownMs}`);
-        return;
+    const updatePlanNow = (reason: string): Promise<void> => {
+      if (voiceSessionClosed || plannerAwaitingSettlement) {
+        trace('planner.update.deferred', voiceSessionClosed ? 'session_closed' : 'operation_unsettled');
+        return Promise.resolve();
       }
-
-      // Refresh DB cache if stale (older than 60s) or on session start
-      if (!cachedDbContext || reason === 'session_start' || now - dbContextAt > 60_000) {
-        await refreshDbContext();
+      if (plannerInFlight) {
+        // A polling tick is not a newer intent. Otherwise requests slower
+        // than PLAN_TICK_MS could be superseded forever without publishing.
+        if (reason === 'timer' && plannerSignalSequence <= plannerFlightSignalHighWater)
+          return plannerInFlight;
+        if (reason !== 'timer') plannerRequestVersion++;
+        if (!plannerQueuedReason || reason !== 'timer') plannerQueuedReason = reason;
+        trace('planner.update.queued', `reason=${reason}`);
+        return plannerInFlight;
       }
+      plannerRequestVersion++;
+      if (reason === 'user_request') plannerFailure = null;
+      const runCycle = async (reason: string, version: number, queued: boolean) => {
+        const owner = session.userData;
+        const ownerId = userId;
+        const language = targetLang;
+        // Freeze the processor evidence before any preparation/model await.
+        // A later completion must not change an already accepted decision.
+        const recentAnalysis = lastProcessorRun?.structuredErrors
+          ? structuredClone({
+              errors: lastProcessorRun.structuredErrors,
+              grammarHints: lastProcessorRun.grammarHints || [],
+            })
+          : undefined;
+        const signalSnapshot = pendingSignals.slice();
+        plannerFlightSignalHighWater = plannerSignalSequence;
+        const decisionId = ++plannerDecisionSequence;
+        const receipt = {
+          decisionId,
+          ownerId,
+          language,
+          reason,
+          signalIds: signalSnapshot.map((signal) => signal.id),
+        };
+        const pendingPublication = plannerPendingPublication;
+        const resumePublication = pendingPublication && pendingPublication.owner === owner &&
+          pendingPublication.ownerId === ownerId && pendingPublication.language === language;
+        const signalKey = resumePublication ? pendingPublication.signalKey :
+          `${language}:${signalSnapshot.map((signal) => signal.id).join(',')}`;
+        const configuredTimeout = Number(process.env.PLAN_TIMEOUT_MS || 60_000);
+        const timeoutMs = Number.isFinite(configuredTimeout)
+          ? Math.max(10, Math.min(120_000, configuredTimeout))
+          : 60_000;
+        const deadline = Date.now() + timeoutMs;
+        let timedOut = false;
+        const abort = new AbortController();
+        plannerAbort = abort;
+        const isCurrent = () =>
+          !timedOut &&
+          !voiceSessionClosed &&
+          owner === session.userData &&
+          ownerId === userId &&
+          language === targetLang &&
+          version === plannerRequestVersion;
+        const assertCurrent = () => {
+          if (!isCurrent()) throw new Error('planner_superseded');
+        };
+        const owned = async <T,>(operation: () => Promise<T>): Promise<T> => {
+          assertCurrent();
+          const operationPromise = operation();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const result = await Promise.race([
+              operationPromise,
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(
+                  () => {
+                    timedOut = true;
+                    // A timed-out dependency may ignore abort (notably DB writes).
+                    // Keep the lane blocked until it settles; never overlap it or
+                    // treat the timeout as proof that persistence was rolled back.
+                    plannerAwaitingSettlement = operationPromise;
+                    const settled = () => {
+                      if (plannerAwaitingSettlement === operationPromise)
+                        plannerAwaitingSettlement = null;
+                    };
+                    void operationPromise.then(settled, settled);
+                    abort.abort();
+                    reject(new Error('planner_timeout_outcome_unknown'));
+                  },
+                  Math.max(1, deadline - Date.now()),
+                );
+              }),
+            ]);
+            assertCurrent();
+            return result;
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        };
+        try {
+          assertCurrent();
+          const now = Date.now();
+          trace('planner.update.start', JSON.stringify(receipt));
+          if (
+            plannerFailure?.owner === owner &&
+            plannerFailure.key === signalKey &&
+            (now < plannerFailure.nextAt ||
+              (plannerFailure.attempts >= 2 && plannerSignalSequence <= plannerFailure.signalHighWater))
+          ) {
+            trace(
+              'planner.update.deferred',
+              plannerFailure.attempts >= 2
+                ? 'retry_exhausted; explicit retry available'
+                : 'retry_backoff',
+            );
+            return;
+          }
+          const cooldownMs = Number(process.env.PLAN_COOLDOWN_MS || 30_000);
+          if (!queued && lastPlanAt && now - lastPlanAt < cooldownMs && reason !== 'user_request') {
+            trace('planner.update.skipped', `reason=${reason} cooldownMs=${cooldownMs}`);
+            return;
+          }
 
-      const recentHistory = history.getContext();
-      const dbContext = cachedDbContext;
+          if (resumePublication) {
+            await pendingPublication.publish(assertCurrent, owned, isCurrent);
+            return;
+          }
 
-      // Skip LLM call on session_start if there's no vocab to plan from.
-      if (reason === 'session_start' && !dbContext.trim()) {
-        setNudge('Start simple. Find out what they know, then build from there.');
-        lastPlanAt = now;
-        trace('planner.update.skipped', 'reason=no_vocab');
-        await refreshInstructions();
-        return;
-      }
+          // Refresh DB cache if stale (older than 60s) or on session start
+          if (!cachedDbContext || reason === 'session_start' || now - dbContextAt > 60_000 ||
+              plannerCacheRevision !== plannerContextRevision || plannerCacheOwner !== owner || plannerCacheLanguage !== language) {
+            if (await owned(() => refreshDbContext(isCurrent)) === false) throw new Error('planner_cache_superseded');
+          }
 
-      const goalNote = await ContextManager.updateGoals(userId,
-        lastProcessorRun?.structuredErrors
-          ? { errors: lastProcessorRun.structuredErrors, grammarHints: lastProcessorRun.grammarHints || [] }
-          : undefined
-      );
+          const recentHistory = history.getContext();
+          const dbContext = cachedDbContext;
 
-      const notes = cachedNotes;
-      const recentSessions = cachedSessions;
+          // Skip LLM call on session_start if there's no vocab to plan from.
+          if (reason === 'session_start' && !dbContext.trim()) {
+            setNudge(`${formatTeachingContext(teachingContext)} Follow their current topic.`);
+            lastPlanAt = now;
+            trace('planner.update.skipped', 'reason=no_vocab');
+            await owned(() => refreshInstructions(isCurrent));
+            return;
+          }
 
-      const plannerUrl = process.env.SUPERVISOR_PLANNER_LLM_URL || process.env.SUPERVISOR_LLM_URL || process.env.LOCAL_LLM_URL || 'http://localhost:8082/v1';
-      const plannerModel = process.env.SUPERVISOR_PLANNER_LLM_MODEL || process.env.SUPERVISOR_LLM_MODEL || process.env.LOCAL_LLM_MODEL || 'gemma4-26b';
-      const plannerKey = process.env.SUPERVISOR_PLANNER_LLM_KEY || process.env.SUPERVISOR_LLM_KEY || process.env.LOCAL_LLM_KEY || '';
+          // Preparation stays read-only. Goal maintenance runs only after
+          // final validation, through the retained accepted-decision checkpoint.
+          const goalNote = await owned(() => readPlannerGoalContext(ownerId, language, isCurrent));
+          trace(
+            'planner.goals.disposition',
+            'read_only_preparation; maintenance_after_valid_final',
+          );
 
-      const systemPrompt = PLANNER_SYSTEM_PROMPT;
+          const notes = cachedNotes;
+          const recentSessions = cachedSessions;
 
-      // Planner is text-only by design (see role→model contract, spec §11) —
-      // it reads pre-aggregated text (DB state, engagement trends, history),
-      // it doesn't need audio itself.
-      const previousNudgeAgeTurns = nudgeIssuedAtTurn !== null ? totalUserTurns - nudgeIssuedAtTurn : null;
-      // Cheap: readLearnerView has its own 10s TTL cache, so this is not an
-      // extra DB round-trip on every planner cycle.
-      const plannerView = await readLearnerView(userId, targetLang);
-      const userPrompt = buildPlannerPrompt({
-        dbContext,
-        goalNote,
-        recentHistory,
-        previousNudge: supervisorNudge || null,
-        previousNudgeAgeTurns,
-        runningSummary,
-        reason,
-        signals: pendingSignals,
-        notes,
-        recentSessions,
-        engagement: {
-          turnLengthTrend: computeTurnLengthTrend(),
-          pacing: computeEngagement(),
-          errorTrend: computeErrorTrend(),
-        },
-        curriculum: plannerView.activeChunk ? {
-          sourceTitle: plannerView.activeChunk.sourceTitle,
-          chunkTitle: plannerView.activeChunk.chunkTitle,
-          ord: plannerView.activeChunk.ord,
-          totalChunks: plannerView.activeChunk.totalChunks,
-          coverage: plannerView.activeChunk.coverage,
-          // Interpolated directly into the planner prompt (supervisor.ts) —
-          // fall back rather than let a literal "null" show up in-prompt
-          // for the rare case distillation hasn't finished/failed yet.
-          summary: plannerView.activeChunk.summary ?? '(not yet analyzed)',
-          nextChunk: plannerView.activeChunk.nextChunk ? {
-            title: plannerView.activeChunk.nextChunk.title,
-            summary: plannerView.activeChunk.nextChunk.summary ?? '(not yet analyzed)',
-          } : null,
-        } : null,
-      });
-      const plannerMessages: any[] = [{ role: 'user', content: userPrompt }];
+          const plannerUrl =
+            process.env.SUPERVISOR_PLANNER_LLM_URL ||
+            process.env.SUPERVISOR_LLM_URL ||
+            process.env.LOCAL_LLM_URL ||
+            'http://localhost:8082/v1';
+          const plannerModel =
+            process.env.SUPERVISOR_PLANNER_LLM_MODEL ||
+            process.env.SUPERVISOR_LLM_MODEL ||
+            process.env.LOCAL_LLM_MODEL ||
+            'gemma4-26b';
+          const plannerKey =
+            process.env.SUPERVISOR_PLANNER_LLM_KEY ||
+            process.env.SUPERVISOR_LLM_KEY ||
+            process.env.LOCAL_LLM_KEY ||
+            '';
 
-      console.log(
-        `[Planner] mode=text model=${plannerModel} url=${plannerUrl}`,
-      );
+          const systemPrompt = PLANNER_SYSTEM_PROMPT;
 
-      // 2026-06-25: planner now text-only. 300 tokens is plenty for
-      // NUDGE + SUMMARY (2-3 short sentences).
-      const resp = await fetch(`${plannerUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(plannerKey ? { Authorization: `Bearer ${plannerKey}` } : {}),
-        },
-        body: JSON.stringify({
-          model: plannerModel,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            ...plannerMessages,
-          ],
-          temperature: 0.2,
-          max_tokens: 300,
-        }),
-      });
+          // Planner is text-only by design (see role→model contract, spec §11) —
+          // it reads pre-aggregated text (DB state, engagement trends, history),
+          // it doesn't need audio itself.
+          const previousNudgeAgeTurns =
+            nudgeIssuedAtTurn !== null ? totalUserTurns - nudgeIssuedAtTurn : null;
+          // Cheap: readLearnerView has its own 10s TTL cache, so this is not an
+          // extra DB round-trip on every planner cycle.
+          const plannerView = await owned(() => readLearnerView(ownerId, language));
+          const userPrompt = buildPlannerPrompt({
+            targetLanguage: langConfig.name,
+            teachingContext,
+            dbContext,
+            preferences: buildPersonaBlock(plannerView.persona),
+            goalNote,
+            recentHistory,
+            previousNudge: supervisorNudge || null,
+            previousNudgeAgeTurns,
+            runningSummary,
+            reason,
+            signals: signalSnapshot.map((signal) => signal.value),
+            notes,
+            recentSessions,
+            engagement: {
+              turnLengthTrend: computeTurnLengthTrend(),
+              pacing: computeEngagement(),
+              errorTrend: computeErrorTrend(),
+            },
+            curriculum: plannerView.activeChunk
+              ? {
+                  sourceTitle: plannerView.activeChunk.sourceTitle,
+                  chunkTitle: plannerView.activeChunk.chunkTitle,
+                  ord: plannerView.activeChunk.ord,
+                  totalChunks: plannerView.activeChunk.totalChunks,
+                  coverage: plannerView.activeChunk.coverage,
+                  // Interpolated directly into the planner prompt (supervisor.ts) —
+                  // fall back rather than let a literal "null" show up in-prompt
+                  // for the rare case distillation hasn't finished/failed yet.
+                  summary: plannerView.activeChunk.summary ?? '(not yet analyzed)',
+                  nextChunk: plannerView.activeChunk.nextChunk
+                    ? {
+                        title: plannerView.activeChunk.nextChunk.title,
+                        summary: plannerView.activeChunk.nextChunk.summary ?? '(not yet analyzed)',
+                      }
+                    : null,
+                }
+              : null,
+          });
+          const plannerMessages: any[] = [{ role: 'user', content: userPrompt }];
 
-      const data = (await resp.json()) as any;
-      // 2026-06-25: log non-2xx so silent failures (400, 500) are visible.
-      if (!resp.ok) {
-        console.warn(`[Planner] HTTP ${resp.status}: ${JSON.stringify(data).slice(0, 300)}`);
-        return;
-      }
-      const msg = data.choices?.[0]?.message;
-      // Think models: content may be empty if reasoning consumed the budget.
-      // Fall back to reasoning_content, or extract JSON from it.
-      let content = msg?.content || '';
+          console.log(`[Planner] mode=text model=${plannerModel} url=${plannerUrl}`);
 
-      if (!content && msg?.reasoning_content) {
-        content = String(msg.reasoning_content).trim();
-      }
+          // 2026-06-25: planner now text-only. 300 tokens is plenty for
+          // NUDGE + SUMMARY (2-3 short sentences).
+          // 2026-09-04: all analysis jobs on K2 (:8889) now. K2 exposes thinking
+          // depth via chat_template_kwargs.reasoning_effort (high|medium|low);
+          // the planner is background (not on any turn budget) so it gets full
+          // 'high' thinking. The kwarg only rides K2/local requests — if the
+          // planner is ever pointed back at OpenRouter, it goes out bare.
+          const plannerEffort = process.env.SUPERVISOR_PLANNER_REASONING_EFFORT || 'high';
+          const plannerIsLocal = plannerUrl.includes('localhost') || plannerUrl.includes('127.0.0.1');
+          // 2026-11-15: status is checked before the body is parsed, and a
+          // non-2xx carries a redacted typed cause (e.g. OpenRouter
+          // limit_source=openrouter_credits) — see llm/planner-request.ts.
+          // Same url/model/key/payload as before; no fallback route here.
+          const data = (await owned(() =>
+            postPlannerCompletion(
+              { url: plannerUrl, model: plannerModel, key: plannerKey, source: plannerIsLocal ? 'local' : 'cloud' },
+              {
+                model: plannerModel,
+                messages: [{ role: 'system', content: systemPrompt }, ...plannerMessages],
+                temperature: 0.2,
+                max_tokens: 2000,
+                // K2 thinking dial. High effort hides its <ifm|think> block as
+                // reasoning_content (or burns it as EOS) — content stays clean.
+                ...(plannerIsLocal
+                  ? { chat_template_kwargs: { reasoning_effort: plannerEffort } }
+                  : {}),
+              },
+              abort.signal,
+            ),
+          )) as any;
+          if (!isCurrent()) {
+            trace(
+              'planner.update.superseded',
+              JSON.stringify({ ...receipt, disposition: 'superseded', work: 'retained' }),
+            );
+            return;
+          }
+          const msg = data.choices?.[0]?.message;
+          // Only final content is actionable. Never inspect or publish private reasoning.
+          const content = typeof msg?.content === 'string' ? msg.content.trim() : '';
+          if (!content) {
+            trace('planner.output.rejected', 'empty_final; work retained');
+            throw new Error('empty_final');
+          }
 
-      if (!content) {
-        console.warn('[Planner] Empty response — skipping');
-        return;
-      }
+          // Parse structured output from the planner — strict line-by-line:
+          // NUDGE: <text>        — the teaching nudge (required)
+          // SUMMARY: <text>      — updated running summary (required)
+          // NOTE[category]: <text> — optional durable learner insight
+          //
+          // Multi-line values: if NUDGE or SUMMARY needs to span multiple lines,
+          // subsequent lines must be indented. Blank lines reset to new field.
+          // Only parse NOTE from the actual content, not reasoning_content.
+          const actions: Array<{
+            note?: RegExpMatchArray;
+            persona?: ReturnType<typeof parseSupervisorPersona>;
+            curriculum?: RegExpMatchArray;
+          }> = [];
+          let parsedNudge = '';
+          let parsedSummary = '';
+          const noteRegex = /^NOTE\[([a-z]+)\]:\s*(.+)$/;
+          // PERSONA: <field>=<value>[, <field>=<value>...] — supervisor patches the adaptive shell
+          // Example: PERSONA: tone=warm, correctionStyle=gentle
+          // Example: PERSONA: personaOverride=You are a sharp Lisbon local who roasts with dry wit.
+          const personaRegex = /^PERSONA:\s*(.+)$/;
+          // CURRICULUM: skip|revisit — a suggestion, not a command (design doc
+          // §5): it goes through the same coverage-tracked advancement write
+          // path as everything else, never mutates position directly.
+          const curriculumRegex = /^CURRICULUM:\s*(skip|revisit)\s*$/i;
 
-      // Parse structured output from the planner — strict line-by-line:
-      // NUDGE: <text>        — the teaching nudge (required)
-      // SUMMARY: <text>      — updated running summary (required)
-      // NOTE[category]: <text> — optional durable learner insight
-      //
-      // Multi-line values: if NUDGE or SUMMARY needs to span multiple lines,
-      // subsequent lines must be indented. Blank lines reset to new field.
-      // Only parse NOTE from the actual content, not reasoning_content.
-      const noteContent = msg?.content || '';
-      let parsedNudge = '';
-      let parsedSummary = '';
-      const noteRegex = /^NOTE\[([a-z]+)\]:\s*(.+)$/;
-      // PERSONA: <field>=<value>[, <field>=<value>...] — supervisor patches the adaptive shell
-      // Example: PERSONA: tone=warm, correctionStyle=gentle
-      // Example: PERSONA: personaOverride=You are a sharp Lisbon local who roasts with dry wit.
-      const personaRegex = /^PERSONA:\s*(.+)$/;
-      // CURRICULUM: skip|revisit — a suggestion, not a command (design doc
-      // §5): it goes through the same coverage-tracked advancement write
-      // path as everything else, never mutates position directly.
-      const curriculumRegex = /^CURRICULUM:\s*(skip|revisit)\s*$/i;
+          // Extract NUDGE and SUMMARY — collect lines until next structured header or blank line
+          const lines = content.split('\n');
+          let currentField: 'nudge' | 'summary' | 'other' | null = null;
+          const nudgeLines: string[] = [];
+          const summaryLines: string[] = [];
+          let nudgeHeaders = 0;
+          let summaryHeaders = 0;
+          let malformed = false;
 
-      if (noteContent) {
-        for (const line of noteContent.split('\n')) {
-          const m = line.match(noteRegex);
-          if (m) {
-            const [, category, noteText] = m;
-            await ContextManager.writeNote(userId, category, noteText, 'observed');
-            trace('planner.note.written', `${category}: ${noteText.substring(0, 60)}`);
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (trimmed.startsWith('NUDGE:')) {
+              nudgeHeaders++;
+              currentField = 'nudge';
+              nudgeLines.push(trimmed.slice(6).trim());
+              continue;
+            }
+            if (trimmed.startsWith('SUMMARY:')) {
+              summaryHeaders++;
+              currentField = 'summary';
+              summaryLines.push(trimmed.slice(8).trim());
+              continue;
+            }
+            const note = trimmed.match(noteRegex);
+            const persona = trimmed.match(personaRegex);
+            const curriculum = trimmed.match(curriculumRegex);
+            if (note || persona || curriculum) {
+              currentField = 'other';
+              if (note) actions.push({ note });
+              if (curriculum) actions.push({ curriculum });
+              if (persona) {
+                try {
+                  const patch = parseSupervisorPersona(persona[1]!);
+                  if (!Object.keys(patch).length) malformed = true;
+                  else actions.push({ persona: patch });
+                } catch {
+                  malformed = true;
+                }
+              }
+              continue;
+            }
+            // An indented malformed action is not prose continuation. Validate
+            // the whole final before executing any of its collected actions.
+            if (/^(?:NOTE\b|PERSONA\b|CURRICULUM\b)/i.test(trimmed)) malformed = true;
+            // Only indented continuation is part of the declared contract.
+            if (trimmed && !/^\s/.test(line)) malformed = true;
+            if (currentField === 'nudge' && trimmed) {
+              nudgeLines.push(trimmed);
+            } else if (currentField === 'summary' && trimmed) {
+              summaryLines.push(trimmed);
+            } else if (!trimmed) {
+              currentField = null; // blank line resets
+            } else {
+              malformed = true;
+            }
+          }
 
-            // NOTE[preference] also feeds into persona — parse it as a natural-language request
-            if (category === 'preference') {
-              const personaPatch = parsePersonaRequest(noteText);
-              if (personaPatch) {
-                personaPatch.source = 'supervisor';
-                await writePersona(userId, targetLang, personaPatch);
-                invalidateLearnerView(userId, targetLang);
-                trace('planner.persona.updated', JSON.stringify(personaPatch));
+          parsedNudge = nudgeLines.join(' ').trim();
+          parsedSummary = summaryLines.join(' ').trim();
+
+          if (
+            malformed ||
+            nudgeHeaders !== 1 ||
+            summaryHeaders !== 1 ||
+            !parsedNudge ||
+            !parsedSummary
+          ) {
+            trace('planner.output.rejected', 'invalid_final; work retained');
+            throw new Error('invalid_final');
+          }
+
+          // Retain the validated decision, including unexecuted later actions.
+          // Record successful returns before ownership fencing: a superseded
+          // continuation does not undo a database mutation that already returned.
+          const completedEffects = new Map<string, unknown>();
+          const uncertainEffects = new Set<string>();
+          const maintenanceCheckpoint = { completed: new Map<number, unknown>(), uncertain: new Set<number>() };
+          const publication = { owner, ownerId, language, signalKey, publish: async (
+            assertCurrent: () => void,
+            owned: <T>(operation: () => Promise<T>) => Promise<T>,
+            isCurrent: () => boolean,
+          ) => {
+            const effect = async <T,>(key: string, operation: () => Promise<T>): Promise<T> => {
+              assertCurrent();
+              if (completedEffects.has(key)) return completedEffects.get(key) as T;
+              if (uncertainEffects.has(key)) throw new Error('planner_effect_outcome_unknown');
+              uncertainEffects.add(key);
+              return owned(async () => {
+                let result: T;
+                try {
+                  result = await operation();
+                } catch (error) {
+                  // Rejection cannot prove that persistence did not commit. Keep
+                  // this decision blocked for reconciliation rather than replay it.
+                  throw new Error(`planner_effect_outcome_unknown: ${String(error)}`);
+                }
+                completedEffects.set(key, result);
+                uncertainEffects.delete(key);
+                plannerContextRevision++;
+                return result;
+              });
+            };
+            if (!completedEffects.has('goal_maintenance')) {
+              if (uncertainEffects.has('goal_maintenance')) throw new Error('planner_effect_outcome_unknown: goal_maintenance');
+              await owned(async () => {
+                const outcome = await ContextManager.maintainPlannerGoals(
+                  ownerId, recentAnalysis, { language, isCurrent }, maintenanceCheckpoint,
+                );
+                // Only completed maintenance may advance this decision. Each
+                // returned read/write is journaled by the helper before fencing.
+                if (outcome.disposition !== 'completed') {
+                  if (outcome.disposition === 'outcome_unknown') uncertainEffects.add('goal_maintenance');
+                  throw new Error(outcome.disposition === 'outcome_unknown'
+                    ? 'planner_effect_outcome_unknown: goal_maintenance'
+                    : `planner_goal_${outcome.disposition}`);
+                }
+                completedEffects.set('goal_maintenance', outcome);
+                plannerContextRevision++;
+              });
+            }
+            {
+              for (const [lineIndex, action] of actions.entries()) {
+                const m = action.note;
+                if (m) {
+                  const category = m[1]!;
+                  const noteText = m[2]!;
+                  const noteId = await effect(`note:${lineIndex}`, () =>
+                    ContextManager.writeNote(ownerId, category, noteText, 'observed'),
+                  );
+                  if (!noteId) {
+                    // The API does not distinguish duplicate from invalid. Do not
+                    // invent a success receipt or promote a rejected observation.
+                    trace(
+                      'planner.note.not_written',
+                      `category=${category} disposition=duplicate_or_invalid`,
+                    );
+                    continue;
+                  }
+                  trace('planner.note.written', `id=${noteId} category=${category}`);
+
+                  // NOTE[preference] also feeds into persona — parse it as a natural-language request
+                  if (category === 'preference') {
+                    const personaPatch = parsePersonaRequest(noteText);
+                    if (personaPatch) {
+                      personaPatch.source = 'supervisor';
+                      await effect(`preference:${lineIndex}`, () => writePersona(ownerId, language, personaPatch));
+                      invalidateLearnerView(ownerId, language);
+                      trace('planner.persona.updated', JSON.stringify(personaPatch));
+                    }
+                  }
+                }
+
+                // CURRICULUM: planner-suggested skip/revisit — only "skip" is
+                // wired (calls the same skipActiveChunk write path the
+                // curriculum_advance voice trigger uses). "revisit" would mean
+                // reactivating a DONE chunk, which no write path supports yet —
+                // logged, not silently dropped, so a real ask for it is visible.
+                const cm = action.curriculum;
+                if (cm) {
+                  const action = cm[1]!.toLowerCase();
+                  if (action === 'skip') {
+                    const chunkId = await effect(`curriculum:${lineIndex}`, () => skipActiveChunk(ownerId, language));
+                    if (chunkId)
+                      trace('curriculum.advanced', `chunkId=${chunkId} reason=planner_suggested`);
+                  } else {
+                    console.warn(
+                      `[Planner] CURRICULUM: revisit requested — not yet implemented (no write path to reactivate a done chunk).`,
+                    );
+                  }
+                }
+
+                // PERSONA: direct structured patch from supervisor
+                const patch = action.persona;
+                if (patch) {
+                  if (Object.keys(patch).length) {
+                    // Persistence failure is not a parse failure; retain work.
+                    await effect(`persona:${lineIndex}`, () =>
+                      writePersona(ownerId, language, { ...patch, source: 'supervisor' }),
+                    );
+                    invalidateLearnerView(ownerId, language);
+                    trace(
+                      'planner.persona.patched',
+                      JSON.stringify({ ...receipt, disposition: 'write_returned', layer: 'inferred' }),
+                    );
+                  }
+                }
               }
             }
-          }
 
-          // CURRICULUM: planner-suggested skip/revisit — only "skip" is
-          // wired (calls the same skipActiveChunk write path the
-          // curriculum_advance voice trigger uses). "revisit" would mean
-          // reactivating a DONE chunk, which no write path supports yet —
-          // logged, not silently dropped, so a real ask for it is visible.
-          const cm = line.match(curriculumRegex);
-          if (cm) {
-            const action = cm[1].toLowerCase();
-            if (action === 'skip') {
-              skipActiveChunk(userId, targetLang).then((chunkId) => {
-                if (chunkId) trace('curriculum.advanced', `chunkId=${chunkId} reason=planner_suggested`);
-              }).catch((err) => console.error('[Planner] curriculum skip failed:', err));
-            } else {
-              console.warn(`[Planner] CURRICULUM: revisit requested — not yet implemented (no write path to reactivate a done chunk).`);
+            // Read committed state before accepting the summary/prompt. Failed
+            // readback retries reads without repeating saved actions.
+            if (await owned(() => refreshDbContext(isCurrent)) === false) throw new Error('planner_cache_superseded');
+            assertCurrent();
+            // Only bump the nudge's issue-turn when it actually changed — an
+            // unchanged nudge keeps aging toward its TTL (§5).
+            if (parsedNudge) {
+              setNudge(parsedNudge);
+            } else if (!supervisorNudge) {
+              setNudge('Continue the conversation naturally.');
             }
-          }
+            runningSummary = parsedSummary || runningSummary;
 
-          // PERSONA: direct structured patch from supervisor
-          const pm = line.match(personaRegex);
-          if (pm) {
-            const patch: Record<string, string> = {};
-            for (const part of pm[1].split(',')) {
-              const [k, ...rest] = part.trim().split('=');
-              if (k && rest.length) patch[k.trim()] = rest.join('=').trim();
+            lastPlannerRun = {
+              at: now,
+              reason,
+              rawPrompt: systemPrompt + '\n\n' + userPrompt,
+              rawResponse: content,
+            };
+            addSubagentChat('Planner (Supervisor)', systemPrompt + '\n\n' + userPrompt, content);
+
+            writeRuntimeStateSoon();
+
+            // Emit structured planner events for dashboard
+            emitEvent('planner.nudge', {
+              ...receipt,
+              nudge: supervisorNudge,
+              disposition: 'local_guidance',
+              providerDelivery: 'not_verified',
+            });
+            emitEvent('planner.raw', {
+              ...receipt,
+              responseChannel: 'final',
+              prompt: (systemPrompt + '\n\n' + userPrompt).substring(0, 4000),
+              response: content.substring(0, 4000),
+            });
+
+            if (await owned(() => refreshInstructions(isCurrent)) === false) throw new Error('planner_publication_superseded');
+            lastPlanAt = Date.now();
+            const consumedIds = new Set(signalSnapshot.map((signal) => signal.id));
+            for (let i = pendingSignals.length - 1; i >= 0; i--) {
+              if (consumedIds.has(pendingSignals[i]!.id)) {
+                trace(
+                  'planner.signal.disposition',
+                  JSON.stringify({ ...pendingSignals[i], decisionId, disposition: 'consumed' }),
+                );
+                pendingSignals.splice(i, 1);
+              }
             }
-            if (Object.keys(patch).length > 0) {
-              const personaPatch = { ...patch, source: 'supervisor' } as any;
-              await writePersona(userId, targetLang, personaPatch);
-              invalidateLearnerView(userId, targetLang);
-              trace('planner.persona.patched', JSON.stringify(patch));
-            }
+            plannerFailure = null;
+            trace(
+              'planner.update.done',
+              JSON.stringify({
+                ...receipt,
+                disposition: 'local_guidance_accepted',
+                providerDelivery: 'not_verified',
+              }),
+            );
+            if (plannerPendingPublication === publication) plannerPendingPublication = null;
+          } };
+          plannerPendingPublication = publication;
+          await publication.publish(assertCurrent, owned, isCurrent);
+        } catch (planErr) {
+          if (!timedOut && !isCurrent()) {
+            trace(
+              'planner.update.superseded',
+              JSON.stringify({ ...receipt, disposition: 'superseded', work: 'retained' }),
+            );
+            return;
           }
+          const attempts =
+            plannerFailure?.owner === owner && plannerFailure.key === signalKey
+              ? plannerFailure.attempts + 1
+              : 1;
+          const failureDisposition = plannerFailureDisposition(planErr, {
+            timedOut,
+            attempts,
+            now: Date.now(),
+            pauseMs: defaultProviderPauseMs(),
+          });
+          plannerFailure = { owner, key: signalKey, attempts, nextAt: failureDisposition.nextAt, signalHighWater: plannerFlightSignalHighWater };
+          if (failureDisposition.providerFailure) {
+            trace('planner.provider.failure', formatProviderFailure(failureDisposition.providerFailure));
+          }
+          trace(
+            'planner.update.disposition',
+            JSON.stringify({
+              disposition: failureDisposition.disposition,
+              ...receipt,
+              attempts,
+            }),
+          );
+          console.warn(`[Planner] updatePlanNow failed: ${String(planErr).substring(0, 120)}`);
+          trace('planner.update.error', String(planErr));
+        } finally {
+          if (plannerAbort === abort) plannerAbort = null;
         }
-      }
-
-      // Extract NUDGE and SUMMARY — collect lines until next structured header or blank line
-      const lines = content.split('\n');
-      let currentField: 'nudge' | 'summary' | 'other' | null = null;
-      const nudgeLines: string[] = [];
-      const summaryLines: string[] = [];
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed.startsWith('NUDGE:')) {
-          currentField = 'nudge';
-          nudgeLines.push(trimmed.slice(6).trim());
-          continue;
-        }
-        if (trimmed.startsWith('SUMMARY:')) {
-          currentField = 'summary';
-          summaryLines.push(trimmed.slice(8).trim());
-          continue;
-        }
-        if (noteRegex.test(trimmed) || personaRegex.test(trimmed) || curriculumRegex.test(trimmed)) {
-          currentField = 'other'; // NOTE/PERSONA/CURRICULUM lines are parsed above
-          continue;
-        }
-        // Continuation line (indented or mid-paragraph under current field)
-        if (currentField === 'nudge' && trimmed) {
-          nudgeLines.push(trimmed);
-        } else if (currentField === 'summary' && trimmed) {
-          summaryLines.push(trimmed);
-        } else if (!trimmed) {
-          currentField = null; // blank line resets
-        }
-      }
-
-      parsedNudge = nudgeLines.join(' ').trim();
-      parsedSummary = summaryLines.join(' ').trim();
-
-      // Only bump the nudge's issue-turn when it actually changed — an
-      // unchanged nudge keeps aging toward its TTL (§5).
-      if (parsedNudge) {
-        setNudge(parsedNudge);
-      } else if (!supervisorNudge) {
-        setNudge('Continue the conversation naturally.');
-      }
-      runningSummary = parsedSummary || runningSummary;
-
-      lastPlannerRun = {
-        at: now,
-        reason,
-        rawPrompt: systemPrompt + '\n\n' + userPrompt,
-        rawResponse: content
       };
-      addSubagentChat('Planner (Supervisor)', systemPrompt + '\n\n' + userPrompt, content);
-
-      lastPlanAt = now;
-      pendingSignals.length = 0;
-      writeRuntimeStateSoon();
-
-      // Emit structured planner events for dashboard
-      emitEvent('planner.nudge', { reason, nudge: supervisorNudge });
-      emitEvent('planner.raw', {
-        prompt: (systemPrompt + '\n\n' + userPrompt).substring(0, 4000),
-        response: content.substring(0, 4000),
+      // One active cycle plus one coalesced rerun per kick. Further demand
+      // stays queued for the timer; a busy producer cannot create a retry spin.
+      plannerInFlight = (async () => {
+        let nextReason = reason;
+        for (let pass = 0; pass < 2; pass++) {
+          plannerQueuedReason = null;
+          await runCycle(nextReason, plannerRequestVersion, pass > 0);
+          if (!plannerQueuedReason || plannerAwaitingSettlement || voiceSessionClosed) break;
+          nextReason = plannerQueuedReason;
+        }
+      })().finally(() => {
+        plannerInFlight = null;
       });
-
-      await refreshInstructions();
-      trace('planner.update.done', `reason=${reason}`);
-      } catch (planErr) {
-        console.warn(`[Planner] updatePlanNow failed: ${String(planErr).substring(0, 120)}`);
-        trace('planner.update.error', String(planErr));
-      }
+      return plannerInFlight;
     };
 
     // Timer: replan at regular intervals or when signals accumulate
     const PLAN_TICK_MS = Number(process.env.PLAN_TICK_MS || 30_000);
     const planTimer = setInterval(() => {
-      if (pendingSignals.length > 0 || !lastPlanAt) {
+      if (pendingSignals.length > 0 || plannerQueuedReason || !lastPlanAt) {
         updatePlanNow('timer').catch(() => {});
       }
     }, PLAN_TICK_MS);
@@ -1980,9 +3449,322 @@ export default defineAgent({
     // Batch ingestion: run the processor every N user turns and feed it the last N turns.
     const PROCESSOR_TURN_INTERVAL = Number(process.env.PROCESSOR_TURN_INTERVAL || 1);
     const pendingUserTurns: string[] = [];
-    let lastProcessedTranscript = '';  // Deduplicate: STT may emit FINAL_TRANSCRIPT after VAD EOU
+    const transcriptDeduplicator = new TranscriptDeduplicator();
 
-    session.on(voice.AgentSessionEventTypes.UserInputTranscribed, async (ev: any) => {
+    // === REALTIME UTTERANCE SEGMENTATION (2026-09-09) ===
+    // A realtime (S2S) session has no STT node and no VAD end-of-utterance:
+    // the plugin streams cumulative input transcription per *generation*, and
+    // one generation can span several learner utterances (speak → model starts
+    // → barge in → speak again). Feeding that blob straight through merged
+    // unrelated turns into 200-word "user" bubbles. Segment it into real
+    // utterances from the session's own speaking/listening transitions and
+    // re-enter the handler once per span — see lib/realtime-utterances.ts.
+    // The audio tap restores the PCM the STT node used to provide (playback +
+    // duration context); kill switch: LINGLANG_REALTIME_AUDIO_TAP=0.
+    const rtAudioTap =
+      isNativeRealtime && process.env.LINGLANG_REALTIME_AUDIO_TAP !== '0'
+        ? new UserAudioTap(ctx.room)
+        : null;
+    let rtAudioEvidenceStart = Date.now();
+    // Gemini 3.8 transcription trial. Other models/providers retain independent ASR.
+    // Set LINGLANG_GEMINI_TRANSCRIPTION_SOURCE=independent to roll back new sessions.
+    const useGeminiInputTranscription = isGemini &&
+      (process.env.LINGLANG_GEMINI_TRANSCRIPTION_SOURCE === 'native' || (llmService as any).model === 'gemini-3.8-live') &&
+      process.env.LINGLANG_GEMINI_TRANSCRIPTION_SOURCE !== 'independent';
+    trace('rt.transcription.source', useGeminiInputTranscription
+      ? 'gemini-live-input-transcription' : 'independent');
+    if (isNativeRealtime && !independentSpeechSupported(langConfig.code)) {
+      trace('rt.independent_stt.unavailable', `language=${langConfig.code} reason=unsupported-language learning=text-fallback`);
+    }
+    // Gemini's own caption stays on screen until the independent transcript of
+    // the same speech replaces it in place. Turns independent STT drops keep
+    // the caption (unverified, never graded) instead of vanishing.
+    const rtCaptions = new ProvisionalCaptions();
+    // Learner record, part 1: keep each learner speech span so the after-call
+    // review can re-hear turns whose two transcripts disagree. Off unless
+    // LINGLANG_CALL_AUDIO_DIR is set; never for demo visitors.
+    const keepLearnerAudio = (meta: AudioSpanMeta) => {
+      if (isDemoSession) return;
+      const uri = audioPayloadRegistry.get(meta.audioId)?.uri;
+      if (!uri) return;
+      // Keyed by the archive's session id, which is how the review finds a call.
+      saveAudioSpan(evidenceSessionId, meta, uri).catch((err) =>
+        trace('call_audio.save_failed', String(err).slice(0, 120)),
+      );
+    };
+    const rtIndependentStt =
+      isNativeRealtime && !useGeminiInputTranscription && rtAudioTap && independentSpeechSupported(langConfig.code) && process.env.LINGLANG_REALTIME_INDEPENDENT_STT !== '0'
+        ? new RealtimeIndependentStt({
+            languageCode: langConfig.code,
+            // Ported from the beta release (2026-11-20): audio is scoped to the
+            // session language and owner it was spoken under, and the tutor
+            // text it is checked against is the snapshot from when it was
+            // spoken, not whatever the tutor said while ASR was running.
+            getLanguageCode: () => langConfig.code,
+            captureContext: () => ({
+              scope: session.userData,
+              language: langConfig.code,
+              history: history.snapshotContext(),
+              selection: activeSrsSelection,
+            }),
+            isContextCurrent: (context) => {
+              const captured = context as { scope: typeof session.userData; language: string };
+              return !voiceSessionClosed && captured.scope === session.userData
+                && captured.language === langConfig.code && independentSpeechSupported(langConfig.code);
+            },
+            isContextOwned: (context) => {
+              const captured = context as { scope: typeof session.userData; language: string };
+              return captured.scope === session.userData && captured.language === langConfig.code;
+            },
+            // Explicit variant queue budget; absent retains the common 8s/10s
+            // defaults. Keep the 5s waiting-age bound and allow that wait in the
+            // total evidence budget. QWEN3_ASR_TIMEOUT_MS remains HTTP-only.
+            // (The beta release widens the wait to the request budget; that
+            // reverses this tested decision and was deliberately not ported.)
+            ...(process.env.LINGLANG_INDEPENDENT_STT_TIMEOUT_MS ? {
+              sttTimeoutMs: getQwen3ASRTimeoutMs(process.env.LINGLANG_INDEPENDENT_STT_TIMEOUT_MS),
+              maxEvidenceAgeMs: getQwen3ASRTimeoutMs(process.env.LINGLANG_INDEPENDENT_STT_TIMEOUT_MS) + 5_000,
+            } : {}),
+            registerAudio: registerUserAudioSpan,
+            getAudioUri: (audioId) => audioPayloadRegistry.get(audioId)?.uri,
+            transcribe: (audioUri, languageCode, signal) =>
+              transcribeAudioWithQwen3ASR(audioUri, languageCode, {
+                signal,
+                throwOnError: true,
+                nativeLangCode: user.nativeLanguage || 'en',
+              }),
+            trace,
+            onTranscript: (u) => {
+              trace(
+                'rt.independent_stt.turn',
+                `dur=${u.durationSec}s audio=${u.audio.audioId} text=${JSON.stringify(u.text.slice(0, 140))}`,
+              );
+              const [captionId, ...mergedCaptions] = rtCaptions.claim(u.startedAt, u.endedAt, Date.now());
+              for (const id of mergedCaptions) {
+                emitEvent('user.transcript.rejected', {
+                  itemId: id,
+                  reason: 'merged-into-independent-stt',
+                  source: 'gemini-live-input-transcription',
+                });
+              }
+              // Take over the caption's bubble and archive turn so its words are
+              // replaced in place rather than duplicated by a second bubble.
+              const span = captionId ? { ...u, itemId: captionId } : u;
+              if (captionId) {
+                trace('rt.caption.replaced', `caption=${captionId} audio=${u.audio.audioId} merged=${mergedCaptions.length}`);
+              }
+              keepLearnerAudio({
+                audioId: u.audio.audioId, turnId: captionId ?? null, startedAt: u.startedAt, endedAt: u.endedAt,
+                durationSec: u.durationSec, sttText: u.text, rejection: null,
+              });
+              return userInputTranscribedHandler({
+                transcript: u.text,
+                isFinal: true,
+                itemId: span.itemId,
+                __rt: span,
+                __canonicalSource: u.source,
+                __ingressContext: u.context,
+              });
+            },
+            onReject: (rejection) => {
+              // Already traced by the queue; never archive an old scope's
+              // rejection under the current session language.
+              if (rejection.reason === 'scope-retired') return;
+              const itemId = rejection.itemId ?? rejection.audioId ?? crypto.randomUUID();
+              if (rejection.audioId) {
+                keepLearnerAudio({
+                  audioId: rejection.audioId, turnId: null, startedAt: rejection.startedAt ?? 0, endedAt: rejection.endedAt ?? 0,
+                  durationSec: rejection.durationSec ?? 0, sttText: null, rejection: rejection.reason,
+                });
+              }
+              emitEvent('user.transcript.rejected', {
+                itemId,
+                reason: rejection.reason,
+                source: 'qwen3-asr-openrouter',
+              });
+              void archiveTurn({
+                role: 'learner',
+                turnId: String(itemId),
+                text: `[independent STT skipped: ${rejection.reason}]`,
+                status: 'rejected',
+                reason: rejection.detail
+                  ? `${rejection.stage}:${rejection.reason} ${rejection.detail}`
+                  : `${rejection.stage}:${rejection.reason}`,
+                interrupted: null,
+                source: 'qwen3-asr-openrouter',
+              });
+            },
+          })
+        : null;
+    const removeRtIndependentFrameListener = rtIndependentStt
+      ? rtAudioTap?.addFrameListener((ev) => rtIndependentStt.pushFrame(ev.frame, ev.t))
+      : undefined;
+    let rtRealtimeCleanupStarted = false;
+    const cleanupRealtimeAudio = (reason: string) => {
+      if (rtRealtimeCleanupStarted) return;
+      rtRealtimeCleanupStarted = true;
+      removeRtIndependentFrameListener?.();
+      const closePromise = rtIndependentStt?.close(reason, { drainMs: 0 }) ?? Promise.resolve();
+      void closePromise.finally(() => {
+        rtAudioTap?.stop();
+        trace('rt.audio_tap.stopped', reason);
+      });
+    };
+    if (rtAudioTap) {
+      rtAudioTap.start();
+      trace(
+        'rt.audio_tap.started',
+        `independentStt=${rtIndependentStt ? 'qwen3-asr-openrouter' : 'off'}`,
+      );
+    }
+    let rtNativeTranscriptQueue = Promise.resolve();
+    const rtTracker = isNativeRealtime
+      ? new RealtimeUtteranceTracker({
+          audioTap: null,
+          registerAudio: null,
+          onUtterance: (u) => {
+            if (useGeminiInputTranscription || !independentSpeechSupported(langConfig.code)) {
+              if (rtRealtimeCleanupStarted) return;
+              const transcriptOwner = session.userData;
+              const transcriptLanguage = langConfig.code;
+              const ingressContext = {
+                history: history.snapshotContext(),
+                selection: activeSrsSelection,
+              };
+              const transcriptSource = isQwenRealtime
+                ? 'qwen-realtime-input-transcription' : 'gemini-live-input-transcription';
+              // Capture each final's evidence before queued archival can delay it.
+              const evidenceEnd = Date.now();
+              const guardEvidence = rtAudioTap ? {
+                nearbyPeak: rtAudioTap.peakIn(rtAudioEvidenceStart, evidenceEnd),
+                tapHealthy: rtAudioTap.hasSeenSpeech,
+                tutorText: history.getRecentTutorText(),
+              } : undefined;
+              rtAudioEvidenceStart = evidenceEnd;
+              // Serialize canonical ingestion, not provider speech. Do not claim
+              // acoustic timing from the tracker's text-arrival spans.
+              rtNativeTranscriptQueue = rtNativeTranscriptQueue.then(async () => {
+                if (rtRealtimeCleanupStarted || transcriptOwner !== session.userData || transcriptLanguage !== langConfig.code) return;
+                trace('rt.native_text.turn', `item=${u.itemId} language=${transcriptLanguage} source=${transcriptSource} modality=text`);
+                await userInputTranscribedHandler({
+                  transcript: u.text,
+                  isFinal: true,
+                  itemId: u.itemId,
+                  __ingressContext: ingressContext,
+                  __rt: { ...u, latencySec: null, durationSec: undefined, audio: null, guardEvidence },
+                  __canonicalSource: transcriptSource,
+                });
+              }).catch(() => trace('rt.gemini_native.failed', 'canonical ingestion failed'));
+              return;
+            }
+            const source = isQwenRealtime
+              ? 'qwen-realtime-input-transcription'
+              : 'gemini-live-input-transcription';
+            trace(
+              isQwenRealtime ? 'rt.qwen_raw_utterance' : 'rt.gemini_raw_utterance',
+              `reason=${u.reason} dur=${u.durationSec}s text=${JSON.stringify(u.text.slice(0, 140))}`,
+            );
+            // Partials streamed on the base generation id; keep that bubble as an
+            // unverified caption until independent STT replaces it, unless the
+            // independent transcript of this speech already landed.
+            const captionId = u.itemId.split('#')[0] || u.itemId;
+            const keepCaption = !isQwenRealtime && !!rtIndependentStt && rtCaptions.offer(captionId, Date.now());
+            if (keepCaption) {
+              emitEvent('user.transcript.partial', { text: u.text, itemId: captionId, source, verified: false });
+            } else {
+              emitEvent('user.transcript.rejected', {
+                itemId: captionId,
+                reason: isQwenRealtime ? 'raw-qwen-not-canonical' : 'raw-gemini-not-canonical',
+                source,
+              });
+            }
+            void archiveTurn({
+              role: 'learner',
+              turnId: captionId,
+              text: u.text,
+              status: 'rejected',
+              reason: `Live ${isQwenRealtime ? 'Qwen' : 'Gemini'} caption, never graded; shown until the independent Qwen3-ASR transcript of the same speech replaces it.`,
+              interrupted: null,
+              source,
+            });
+          },
+        })
+      : null;
+    if (rtTracker) {
+      session.on(voice.AgentSessionEventTypes.UserStateChanged, (ev: any) =>
+        rtTracker.onUserState(ev.newState),
+      );
+      session.on(voice.AgentSessionEventTypes.AgentStateChanged, (ev: any) =>
+        rtTracker.onAgentState(ev.newState),
+      );
+      ctx.room.once('disconnected', () => rtTracker.stop());
+      rtTracker.start();
+      trace(
+        'rt.tracker.ready',
+        `audioTap=${rtAudioTap ? 'on' : 'off'} independentStt=${rtIndependentStt ? 'qwen3-asr-openrouter' : 'off'}`,
+      );
+    }
+
+    // === STRAY-GENERATION GUARD (2026-09-09) ===
+    // gemini-3.1-flash-live-preview sometimes emits a second model turn for one
+    // input — greeting split in two, or an extra unprompted question ~1-6s
+    // after the previous turn. The SDK hands us the SpeechHandle before it is
+    // authorized, so interrupting it there drops the audio and the transcript
+    // bubble. See lib/stray-generation-guard.ts for the evidence and the
+    // discriminator. Realtime only — the cascaded path creates handles per
+    // pipeline step and must never be cancelled this way.
+    const strayGuard =
+      isNativeRealtime && !isQwenRealtime
+        ? new StrayGenerationGuard({ forceCancel: process.env.LINGLANG_STRAY_GUARD_FORCE === '1' })
+        : null;
+    if (strayGuard && rtAudioTap) {
+      // Earliest possible "the learner is speaking" signal (beats Gemini's own
+      // transcription by hundreds of ms, and survives its transcription drops).
+      rtAudioTap.onSpeechEnergy = () => strayGuard.noteLearnerSpeech();
+    }
+
+    const commitPttAfterFinalTranscript = () => {
+      // PTT: commit when the turn is actually over. In realtime mode this can
+      // be Gemini's own final input-transcription lifecycle; in cascaded mode
+      // it is the STT final. Learning uses the selected canonical transcript source.
+      // A provider lifecycle final is not necessarily accepted canonical text.
+      // Keep the timeout until the canonical handler drains its held buffer.
+      if (pttSegmentTexts.length > 0) return;
+      if (!pttHeld && (pttCommitPending || (!isQwenRealtime && pttMode === 'ptt'))) {
+        const reason = pttCommitPending
+          ? 'final transcript arrived'
+          : 'strand recovery — manual mode, no hold in progress';
+        pttCommitPending = false;
+        if (pttCommitTimer) {
+          clearTimeout(pttCommitTimer);
+          pttCommitTimer = null;
+        }
+        trace('ptt.commit', reason);
+        try {
+          if (isNativeRealtime) {
+            trace('ptt.commit.provider_only', 'Realtime audio was already committed; ASR is evidence only');
+          } else {
+            session.commitUserTurn();
+          }
+        } catch (err) {
+          console.warn('[PTT] commitUserTurn failed:', String(err).slice(0, 100));
+        }
+      }
+    };
+
+    const processorTasks = new BackgroundTasks(2, 8);
+    const userInputTranscribedHandler = async (ev: any) => {
+      const plannerSignalScope = session.userData;
+      const processorIdentity = {
+        targetIso: targetLang,
+        targetLanguage: langConfig.name,
+        nativeLanguage: usersNativeLanguage,
+        nativeIso: user.nativeLanguage || 'en',
+        provenance: inOnboarding ? 'probe' as const : 'conversation' as const,
+      };
+      const isInputCurrent = () => !voiceSessionClosed && plannerSignalScope === session.userData
+        && processorIdentity.targetIso === targetLang;
+      if (!isInputCurrent()) return;
       trace(
         'session.user_input_transcribed',
         `final=${!!ev.isFinal} transcript=${JSON.stringify((ev.transcript || ev.text || '').slice(0, 160))}`,
@@ -1992,42 +3774,56 @@ export default defineAgent({
       const transcription = ev.transcript || ev.text || '';
       if (!transcription) return;
 
-      // PTT: commit when the turn is actually over. Two cases:
-      //  - release arrived first (mic mutes ~1s before the STT's inline
-      //    transcription lands) — pttCommitPending is set, commit now.
-      //  - STRAND RECOVERY (2026-07-11): manual mode, nobody holding, no
-      //    release pending — this transcript has no other path to a commit
-      //    (live: speech captured during a hands-free→PTT mode switch
-      //    stranded forever, agent silent). A transcript arriving mid-hold
-      //    (pttHeld) is the one case that must NOT commit — that's just a
-      //    pause while the button is down.
-      if (pttCommitPending || (pttMode === 'ptt' && !pttHeld)) {
-        const reason = pttCommitPending ? 'final transcript arrived' : 'strand recovery — manual mode, no hold in progress';
-        pttCommitPending = false;
-        if (pttCommitTimer) { clearTimeout(pttCommitTimer); pttCommitTimer = null; }
-        trace('ptt.commit', reason);
-        try { session.commitUserTurn(); } catch (err) {
-          console.warn('[PTT] commitUserTurn failed:', String(err).slice(0, 100));
-        }
-      }
-
-      // Deduplicate: the VAD EOU and STT FINAL_TRANSCRIPT can both trigger this
-      // with the same text within ~500ms. Skip if we already processed this exact text.
-      if (transcription === lastProcessedTranscript) {
-        console.log(`[User] Duplicate transcript skipped: "${transcription.substring(0, 50)}"`);
-        trace('session.user_input_duplicate', transcription.substring(0, 80));
-        return;
-      }
-      lastProcessedTranscript = transcription;
-
       // Detect audio transcripts from GemmaAudioSTT. The STT emits
       // `[audio key=<id> dur=<n>s] <transcript>` (transcript may be absent
       // if the transcription call failed — placeholder-only fallback) and
       // stashes the real audio URI in audioPayloadRegistry. We pull the URI
       // here so the Processor and Planner can analyze pronunciation.
-      const audioKeyMatch = transcription.match(/^\[audio key=([A-Za-z0-9]+)(?: dur=([0-9.]+)s)?\](?:\s+([\s\S]+))?$/);
+      const audioKeyMatch = transcription.match(
+        /^\[audio key=([A-Za-z0-9]+)(?: dur=([0-9.]+)s)?\](?:\s+([\s\S]+))?$/,
+      );
       const inlineTranscript = audioKeyMatch?.[3]?.trim() || undefined;
       let audioAttachment: AudioAttachment | undefined;
+      // Realtime sessions have no STT node, so the placeholder path above
+      // never fires there. The segmenter's audio tap already registered the
+      // PCM for this span — attach it the same way the STT placeholder does,
+      // so playback and the duration-based guards keep working.
+      const rtSpan = (ev as any).__rt as
+        | {
+            itemId?: string;
+            latencySec?: number | null;
+            durationSec?: number;
+            startedAt?: number;
+            endedAt?: number;
+            audio?: { audioId: string; durationSec: number; rms?: number; peak?: number } | null;
+            source?: string;
+            guardEvidence?: {
+              nearbyPeak: number | null;
+              tapHealthy: boolean;
+              tutorText: string;
+            };
+          }
+        | undefined;
+      const canonicalSource = (ev as any).__canonicalSource as string | undefined;
+      const isIndependentRealtime = canonicalSource === 'qwen3-asr-openrouter';
+      const isCanonicalRealtime = isIndependentRealtime ||
+        ((useGeminiInputTranscription || (isNativeRealtime && !independentSpeechSupported(langConfig.code))) &&
+          canonicalSource === (isQwenRealtime ? 'qwen-realtime-input-transcription' : 'gemini-live-input-transcription'));
+      if (isCanonicalRealtime && rtRealtimeCleanupStarted) return;
+      if (rtSpan?.audio) {
+        const entry = audioPayloadRegistry.get(rtSpan.audio.audioId);
+        if (entry) {
+          audioAttachment = {
+            audioId: rtSpan.audio.audioId,
+            audioUri: entry.uri,
+            durationSec: entry.durationSec,
+          };
+          console.log(
+            `[User] Realtime span audio: key=${rtSpan.audio.audioId} ` +
+              `dur=${entry.durationSec.toFixed(2)}s (${(entry.uri.length / 1024).toFixed(1)} KB)`,
+          );
+        }
+      }
       if (audioKeyMatch) {
         const audioId = audioKeyMatch[1];
         const entry = audioPayloadRegistry.get(audioId);
@@ -2039,42 +3835,212 @@ export default defineAgent({
           };
           console.log(
             `[User] Audio turn: key=${audioId} dur=${entry.durationSec.toFixed(2)}s ` +
-            `(${(entry.uri.length / 1024).toFixed(1)} KB)` +
-            (inlineTranscript ? ` heard="${inlineTranscript.slice(0, 60)}"` : ' (no transcript)'),
+              `(${(entry.uri.length / 1024).toFixed(1)} KB)` +
+              (inlineTranscript ? ` heard="${inlineTranscript.slice(0, 60)}"` : ' (no transcript)'),
           );
         } else {
           console.warn(
             `[User] Audio key=${audioId} not in registry ` +
-            `(size=${audioPayloadRegistry.size}) — Processor will see placeholder only`,
+              `(size=${audioPayloadRegistry.size}) — Processor will see placeholder only`,
           );
         }
       } else {
         console.log(`[User] ${transcription}`);
       }
 
+      // Reject phantom learner turns. Gemini sometimes reports an
+      // `inputTranscription` that is its OWN text (see the header of
+      // lib/realtime-transcript-guard.ts for the live evidence: a 0.20s
+      // digital-silence clip transcribed as the tutor's greeting). Those turns
+      // used to reach the bubble, the session summary and the processor, which
+      // is how a beginner's session got summarised as "repeating the tutor
+      // verbatim" — a description of the bug. Now that grading actually runs,
+      // an invented turn would write FSRS grades for words never spoken, so it
+      // is dropped here, before history/planner/processor see it.
+      // Placeholder turns are exempt: GemmaAudioSTT transcribed real audio.
+      if (!audioKeyMatch && rtAudioTap && !isIndependentRealtime) {
+        // Input transcription can arrive seconds after the actual speech.
+        // Inspect all audio since the preceding final, not a window around text.
+        let guardEvidence = rtSpan?.guardEvidence;
+        if (!guardEvidence) {
+          const evidenceEnd = Date.now();
+          guardEvidence = {
+            nearbyPeak: rtAudioTap.peakIn(rtAudioEvidenceStart, evidenceEnd),
+            tapHealthy: rtAudioTap.hasSeenSpeech,
+            tutorText: history.getRecentTutorText(),
+          };
+          rtAudioEvidenceStart = evidenceEnd;
+        }
+        const verdict = assessRealtimeTranscript({
+          text: transcription,
+          ...guardEvidence,
+          spanSec: rtSpan?.durationSec ?? null,
+        });
+        if (!verdict.accept) {
+          console.warn(
+            `[User] Dropped phantom transcript (${verdict.reason}): ` +
+              `"${transcription.slice(0, 80)}" — ${verdict.detail}`,
+          );
+          trace(
+            'session.user_input_rejected',
+            `${verdict.reason}: ${verdict.detail} :: ${transcription.slice(0, 80)}`,
+          );
+          await archiveTurn({
+            role: 'learner',
+            turnId: String(rtSpan?.itemId ?? ev.itemId ?? crypto.randomUUID()),
+            text: transcription,
+            status: 'rejected',
+            reason: verdict.reason ?? undefined,
+            interrupted: null,
+            source: 'realtime-guard',
+          });
+          emitEvent('user.transcript.rejected', {
+            itemId: rtSpan?.itemId ?? ev.itemId ?? null,
+            reason: verdict.reason,
+          });
+          return;
+        }
+      }
+
+      // Identity, not phrase equality: repeating an answer is legitimate practice.
+      // Validate first so rejected provisional text cannot consume an utterance ID.
+      if (!transcriptDeduplicator.accept(transcription, rtSpan?.itemId ?? ev.itemId)) {
+        trace('session.user_input_duplicate', transcription.substring(0, 80));
+        return;
+      }
+      const sourceTurnId = String(
+        rtSpan?.itemId ?? ev.itemId ?? audioAttachment?.audioId ?? crypto.randomUUID(),
+      );
+      const ingressContext = ev.__ingressContext as {
+        history: ConversationHistory;
+        selection: typeof activeSrsSelection;
+      } | undefined;
+      const evidenceHistory = ingressContext?.history ?? history;
+      const srsSelectionAtUtterance = ingressContext ? ingressContext.selection : activeSrsSelection;
+      // Legacy echo qualification also needs this snapshot when insights are off.
+      const srsTutorAtUtterance = evidenceHistory.getRecentTutorText();
+      const learnerSource = audioKeyMatch
+        ? 'stt'
+        : isIndependentRealtime
+          ? 'qwen3-asr-openrouter'
+          : isCanonicalRealtime ? canonicalSource! : 'realtime';
+      const canonicalPreferenceText = inlineTranscript ?? (audioKeyMatch ? '' : transcription);
+      // Conversation context must not depend on the vocabulary processor or
+      // wait behind unrelated persistence. Wake the existing planner even for
+      // native-language preferences/requests that yield no graded lexemes.
       history.addUserTurn(transcription, audioAttachment);
+      learnerSpeech.note(canonicalPreferenceText);
+      // Only after guards and dedup may the private ingress snapshot gain this
+      // accepted turn. Shared conversation/planner publication stays unchanged.
+      if (evidenceHistory !== history) evidenceHistory.addUserTurn(transcription, audioAttachment);
       totalUserTurns++;
+      const turnSeq = totalUserTurns;
+      // Claim cadence, batch membership and this turn's history atomically.
+      // Archival/instruction awaits below can complete out of acceptance order.
+      const processorDue = turnSeq % PROCESSOR_TURN_INTERVAL === 0;
+      pendingUserTurns.push(transcription);
+      if (pendingUserTurns.length > PROCESSOR_TURN_INTERVAL) {
+        pendingUserTurns.shift();
+      }
+      const processorBatch = pendingUserTurns.slice();
+      const batchUtterance = processorBatch.join('\n');
+      const historyMessages = evidenceHistory.getLatestTurnMessages();
+      const lastExchange = evidenceHistory.getLastExchangeText();
+      const evidenceTurnsAtUtterance = evidenceHistory.getEvidenceTurns();
+      // Buffer accepted text before any persistence await. The buffer itself
+      // owns the deferred wakeup; cancellation/retirement cannot replay it.
+      if (pttSegmentTexts.some(segment => segment.scope !== plannerSignalScope || segment.language !== targetLang)) {
+        pttSegmentTexts = [];
+        pttSegmentAudioIds = [];
+      }
+      const heldPttInput = pttMode === 'ptt' && pttHeld;
+      const combinedTranscript = [...pttSegmentTexts.map(segment => segment.text), inlineTranscript ?? transcription].join(' ');
+      const combinedAudioIds = [...pttSegmentAudioIds, ...(audioAttachment ? [audioAttachment.audioId] : [])];
+      if (heldPttInput) {
+        pttSegmentTexts.push({
+          text: inlineTranscript ?? transcription,
+          scope: plannerSignalScope,
+          language: processorIdentity.targetIso,
+          signal: canonicalPreferenceText.trim() ? `learner_turn:${turnSeq}` : null,
+        });
+        if (audioAttachment) pttSegmentAudioIds.push(audioAttachment.audioId);
+        trace('ptt.segment.buffered', `${pttSegmentTexts.length} segment(s) held`);
+      } else {
+        if (canonicalPreferenceText.trim() || pttSegmentTexts.some(segment => segment.signal)) {
+          queuePlannerSignal(`learner_turn:${turnSeq}`, plannerSignalScope);
+        }
+        pttSegmentTexts = [];
+        pttSegmentAudioIds = [];
+      }
+      commitPttAfterFinalTranscript();
+      const languagePreference = detectLanguageUsePreference(canonicalPreferenceText, {
+        targetLanguage: langConfig.name,
+        nativeLanguage: usersNativeLanguage,
+      });
+      if (languagePreference === 'target_only' && !sessionTargetOnly) {
+        sessionTargetOnly = true;
+        mixThrottleNotches = 0;
+        cleanRunsSinceThrottle = 0;
+        trace('mix.preference', `${langConfig.name}-only`);
+        await refreshInstructions();
+      } else if (languagePreference === 'native_help' && sessionTargetOnly) {
+        setNudge(
+          `The learner asked for ${usersNativeLanguage} help on the current point. Help briefly in ${usersNativeLanguage}, then return to their ${langConfig.name}-only preference.`,
+        );
+        trace('mix.preference', `${usersNativeLanguage} help requested within target-only session`);
+        await refreshInstructions();
+      }
+      if (!isInputCurrent() || (isCanonicalRealtime && rtRealtimeCleanupStarted)) return;
+      const archivedEventId = await archiveTurn({
+        role: 'learner',
+        turnId: sourceTurnId,
+        text: inlineTranscript ?? transcription,
+        status: audioKeyMatch && !inlineTranscript ? 'rejected' : 'final',
+        reason:
+          audioKeyMatch && !inlineTranscript
+            ? 'No independent STT transcript; audio placeholder is not learner evidence'
+            : undefined,
+        interrupted: null,
+        source: learnerSource,
+      });
+      if (!isInputCurrent() || (isCanonicalRealtime && rtRealtimeCleanupStarted)) return;
+      const explicitPreference = parsePersonaRequest(canonicalPreferenceText);
+      if (explicitPreference) {
+        await writePersona(userId, processorIdentity.targetIso, { ...explicitPreference, source: 'user_voice' });
+        invalidateLearnerView(userId, processorIdentity.targetIso);
+        if (!isInputCurrent()) return;
+        plannerContextRevision++;
+        await refreshInstructions(isInputCurrent);
+      }
+      if (!isInputCurrent() || (isCanonicalRealtime && rtRealtimeCleanupStarted)) return;
+      // Background confirmations become visible on the next accepted learner
+      // turn after the learner-view TTL (10s). Do not depend on processor
+      // success and do not poll: realtime delivery still waits for idle.
+      void refreshInstructions().catch((error) => {
+        trace('instructions.learner_refresh_failed', String(error).slice(0, 240));
+      });
       // turnSeq: monotonic per-user-turn id, threaded through the related
       // processor.analysis / agent.reply / llm.token events below so the
       // dashboard frontend can correlate them without guessing from arrival
       // order or timestamps (see Task 4a — useConversationStream rewrite).
-      const turnSeq = totalUserTurns;
       // Frontend chat shows the real words when we have them, not the
       // bracket placeholder. Mid-hold segments buffer instead of emitting
       // (see pttSegmentTexts) — the user's bubble appears once, on commit,
       // with the whole utterance.
-      if (pttMode === 'ptt' && pttHeld) {
-        pttSegmentTexts.push(inlineTranscript ?? transcription);
-        if (audioAttachment) pttSegmentAudioIds.push(audioAttachment.audioId);
-        trace('ptt.segment.buffered', `${pttSegmentTexts.length} segment(s) held`);
-      } else {
-        const combined = [...pttSegmentTexts, inlineTranscript ?? transcription].join(' ');
-        // Audio dump keys ride along so the frontend can offer playback of
-        // exactly what the model heard (served via /api/audio-dumps/:key).
-        const audioIds = [...pttSegmentAudioIds, ...(audioAttachment ? [audioAttachment.audioId] : [])];
-        pttSegmentTexts = [];
-        pttSegmentAudioIds = [];
-        emitEvent('user.transcript', { text: combined, isFinal: true, turnSeq, audioIds });
+      if (!heldPttInput) {
+        emitEvent('user.transcript', {
+          text: combinedTranscript,
+          isFinal: true,
+          turnSeq,
+          audioIds: combinedAudioIds,
+          // Realtime spans carry a stable per-utterance id and the learner's
+          // response latency. The frontend keys the bubble on itemId when
+          // present, so a split generation can't collide on a stale turnSeq.
+          itemId: rtSpan?.itemId ?? (srsInsightsEnabled() ? sourceTurnId : null),
+          latencySec: rtSpan?.latencySec ?? null,
+          source: learnerSource,
+          verified: isIndependentRealtime || Boolean(audioKeyMatch && inlineTranscript),
+        });
       }
 
       // The visitor's first real answer is the single most valuable thing
@@ -2086,16 +4052,13 @@ export default defineAgent({
       if (isDemoSession && !demoIntentCaptured && transcription.trim().split(/\s+/).length >= 3) {
         demoIntentCaptured = true;
         const intent = transcription.trim().slice(0, 200);
-        ContextManager.writeNote(userId, 'goal', `Said at the demo: "${intent}"`, 'demo')
-          .catch((err: any) => console.warn('[Demo] intent note failed:', err?.message));
-        saveOnboardingData(userId, targetLang, { goalDetails: intent })
-          .catch((err: any) => console.warn('[Demo] intent onboarding save failed:', err?.message));
+        ContextManager.writeNote(userId, 'goal', `Said at the demo: "${intent}"`, 'demo').catch(
+          (err: any) => console.warn('[Demo] intent note failed:', err?.message),
+        );
+        saveOnboardingData(userId, targetLang, { goalDetails: intent }).catch((err: any) =>
+          console.warn('[Demo] intent onboarding save failed:', err?.message),
+        );
         console.log(`[Demo] Captured stated intent: "${intent}"`);
-      }
-
-      pendingUserTurns.push(transcription);
-      if (pendingUserTurns.length > PROCESSOR_TURN_INTERVAL) {
-        pendingUserTurns.shift();
       }
 
       // Adaptive: track turn length for engagement detection.
@@ -2103,31 +4066,69 @@ export default defineAgent({
       // placeholder-only audio turns; actual word count for text.
       const isAudioTurn = transcription.startsWith('[audio key=');
       const wordCount = isAudioTurn
-        ? (inlineTranscript
-            ? inlineTranscript.split(/\s+/).filter((w: string) => w.length > 0).length
-            : Math.round((audioAttachment?.durationSec ?? 0) * 2.5))
-        : transcription.split(/\s+/).filter(w => w.length > 0).length;
+        ? inlineTranscript
+          ? inlineTranscript.split(/\s+/).filter((w: string) => w.length > 0).length
+          : Math.round((audioAttachment?.durationSec ?? 0) * 2.5)
+        : transcription.split(/\s+/).filter((w: string) => w.length > 0).length;
       recentUserTurnWords.push(wordCount);
       if (recentUserTurnWords.length > MAX_RECENT) recentUserTurnWords.shift();
 
       // Only run the processor every N turns
-      if (totalUserTurns % PROCESSOR_TURN_INTERVAL !== 0) return;
+      if (!processorDue) return;
 
-      const batchUtterance = pendingUserTurns.join('\n');
+      // The learner's words, when we have them without an STT placeholder.
+      // Anchor analysis to the selected source's exact transcript. Recognition
+      // provenance does not imply acoustic truth or corrected learner grammar.
+      const gradingTranscript =
+        inlineTranscript ?? (audioKeyMatch ? undefined : transcription.trim() || undefined);
+      const srsTurnContext = srsInsightsEnabled() ? {
+        language: targetLang,
+        quote: gradingTranscript ?? '',
+        turnSeq,
+        itemId: rtSpan?.itemId ?? sourceTurnId,
+        sessionKey: evidenceSessionId,
+        selection: srsSelectionAtUtterance,
+        tutorRecentText: srsTutorAtUtterance,
+        singleTurn: processorBatch.length === 1 && !heldPttInput,
+        sourceVerified: !!gradingTranscript && (!isNativeRealtime || isCanonicalRealtime),
+      } : null;
+      // Freeze context now: endpoint resolution and analysis happen asynchronously.
+      // No audio-derived claims, no placeholders, and no shadow writes into legacy FSRS.
+      const evidencePacket =
+        evidenceMode() === 'shadow' && gradingTranscript && !languageUndecided
+          ? buildEvidencePacket({
+              userId,
+              sessionId: evidenceSessionId,
+              turnId: String(turnSeq),
+              language: targetLang,
+              text: gradingTranscript,
+              occurredAt: new Date().toISOString(),
+              turns: evidenceTurnsAtUtterance,
+              measurements: rtSpan
+                ? {
+                    source: 'realtime-event-span',
+                    responseLatencyMs: rtSpan.latencySec == null ? null : rtSpan.latencySec * 1000,
+                    speechDurationMs: rtSpan.durationSec == null ? null : rtSpan.durationSec * 1000,
+                  }
+                : undefined,
+            })
+          : null;
+      // Only STT placeholder turns carry a clip whose duration is real speech
+      // time. A realtime turn's clip span comes from text arrival (an 11-word
+      // turn logged dur=0.3s), so using it here capped every analysis at 2
+      // lexemes and the guard below threw the rest away.
+      const placeholderTurn = Boolean(audioKeyMatch);
 
-      // Minimal Processor context: previous tutor line + current user turn
-      // only — see getLatestTurnMessages for why a wider window is actively
-      // harmful here, not just wasteful.
-      const historyMessages = history.getLatestTurnMessages();
-      const lastExchange = history.getLastExchangeText();
-
-      // Physical word ceiling for the hallucination guard: speech runs
-      // ~2-3 words/sec, so an analysis with more lexemes than duration*3
-      // transcribed sounds that weren't there. Text turns are bounded by
-      // their own word count (+2 margin for lemma splits).
-      const maxLexemes = audioAttachment
-        ? Math.max(2, Math.round(audioAttachment.durationSec * 3))
-        : batchUtterance.split(/\s+/).filter(w => w.length > 0).length + 2;
+      // Physical lexical ceiling for the hallucination guard. Real STT
+      // placeholders are bounded by clip duration; canonical transcripts are
+      // bounded by script-aware text length (Mandarin has no spaces). Do not
+      // use realtime span duration here — those spans measure event timing,
+      // not reliable speech duration.
+      const maxLexemes = gradingTranscript
+        ? lexicalCeiling(gradingTranscript, targetLang)
+        : audioAttachment && placeholderTurn
+          ? Math.max(2, Math.round(audioAttachment.durationSec * 3))
+          : lexicalCeiling(batchUtterance, targetLang);
 
       // Cloud-mode sessions never populate audio_url content in
       // historyMessages (Gemini Realtime hands back transcripts, not raw
@@ -2143,254 +4144,376 @@ export default defineAgent({
       // exclusively while it's running (vllm-qat/omnivoice-tts stopped), so
       // the local processor URL (port 8082/8093) is unreachable during an
       // audex session.
-      const usesTextOnlyProcessor = isGemini || mode === 'audex';
+      const usesTextOnlyProcessor = isNativeRealtime || mode === 'audex';
       // Within the local branch, prefer whichever analysis model is already
       // warm and fall back to OpenRouter when none is — see
       // analysis-endpoint.ts. Resolved per batch, not once at startup: a
       // session outlives any given local model's residency, and a cold
       // local model would otherwise stall a live turn on a 15GB load.
-      resolveAnalysisEndpoint('PROCESSOR', { allowCloud: usesTextOnlyProcessor }).then((endpoint) => {
-        console.log(`[Processor] Analysis via ${endpoint.source}: ${endpoint.model}`);
-        return runProcessor(userId, batchUtterance, lastExchange, {
-        maxLexemes,
-        useGemini: false,
-        llmUrl: endpoint.url,
-        llmModel: endpoint.model,
-        llmKey: endpoint.key,
-        recentHistory: lastExchange,
-        historyMessages,
-        tutorRecentText: history.getRecentTutorText(),
-        provenance: inOnboarding ? 'probe' : 'conversation',
-        // STT already transcribed this turn (see configureTranscription
-        // above) — hand it over so the processor skips its own pass 1 and
-        // grading stays anchored to the SAME text the conversation saw.
-        knownTranscript: inlineTranscript,
-      }).then((result) => {
-        lastProcessorRun = {
-          at: Date.now(),
-          batch: pendingUserTurns.slice(),
-          analysisLexemeCount: result.analysis?.lexemes?.length || 0,
-          srsUpdateCount: result.srsUpdates?.length || 0,
-          errors: result.errors,
-          rawPrompt: result.rawPrompt,
-          rawResponse: result.rawResponse,
-          // These three feed buildDynamicInstructions's tail lines directly —
-          // they must be here for the error/hint/pronunciation lines to work.
-          structuredErrors: result.structuredErrors,
-          grammarHints: result.grammarHints,
-        };
-
-        // Give the text-only planner eyes on what the user said: swap the
-        // opaque audio placeholder for the words the processor extracted.
-        // (Only target-language words + substitutions are tagged now, so
-        // pure-native chatter keeps its placeholder — still better than
-        // nothing for the turns that matter.)
-        const heardForms = (result.analysis?.lexemes ?? [])
-          .map((l: any) => l.form || l.lemma)
-          .filter(Boolean);
-        // The STT-inline transcript already gives the planner/LLM real
-        // words in the turn text itself; the lexeme-forms annotation and
-        // the registry transcript are only worth writing when the inline
-        // transcription failed (placeholder-only turn).
-        if (audioAttachment && !inlineTranscript && heardForms.length > 0) {
-          history.annotateUserTurnByAudioKey(
-            audioAttachment.audioId,
-            `(heard: ${heardForms.join(' ')})`,
-          );
-        }
-        if (audioAttachment && !inlineTranscript && result.transcript) {
-          setAudioTranscript(audioAttachment.audioId, result.transcript);
-        }
-
-        // Adaptive: track error count for error density computation
-        const errorCount = (result.analysis?.lexemes ?? []).filter(
-          (l: any) => l.performance === 'wrong_use' || l.performance === 'recall_fail',
-        ).length;
-        recentErrorCounts.push(errorCount);
-        if (recentErrorCounts.length > MAX_RECENT) recentErrorCounts.shift();
-
-        // Mix-throttle decay: a distress notch releases only after a run
-        // of clean turns — the learner has to re-earn immersion, it never
-        // snaps back the moment they stop complaining.
-        if (mixThrottleNotches > 0) {
-          if (errorCount === 0) {
-            cleanRunsSinceThrottle++;
-            if (cleanRunsSinceThrottle >= THROTTLE_DECAY_RUNS) {
-              mixThrottleNotches--;
-              cleanRunsSinceThrottle = 0;
-              trace('mix.throttle', `notches=${mixThrottleNotches} (decayed after ${THROTTLE_DECAY_RUNS} clean runs)`);
+      // 2026-09-03: BYO sessions run analysis on the user's own LLM. The
+      // env-based local default (gemma4-31b-qat) can't co-reside with the
+      // voice stack on the 3090, and its failed load 502'd every batch —
+      // which silently stopped vocabulary mining (the whole implicit-SRS
+      // loop). BYO llm wins when configured; otherwise env resolution.
+      // 2026-09-09: realtime opt-in bypasses BYO cascaded components for
+      // STT/TTS/LLM (see the mode-resolution guards above) — analysis must
+      // follow the same rule. Without this, a BYO llm pointing at a local
+      // endpoint that is DOWN (GPU off) hijacked every processor batch even
+      // though the session itself ran fine on Gemini Live: each batch 502'd
+      // and vocabulary mining — the whole implicit-SRS loop — silently
+      // stopped. Real-time opt-in => analysis resolves via env (cloud
+      // CLOUD_PROCESSOR_LLM_*, i.e. gemma-4-31b-it).
+      const byoLlm =
+        !byoProviders?.realtimeEnabled && byoProviders?.llm?.baseUrl
+          ? {
+              url: byoProviders.llm.baseUrl,
+              model: byoProviders.llm.model || 'gpt-4o-mini',
+              key: byoProviders.llm.apiKey || '',
+              source: 'byo' as const,
             }
-          } else {
-            cleanRunsSinceThrottle = 0;
-          }
-        }
-
-        // Accumulate for session summary
-        sessionStats.totalSrsUpdates += result.srsUpdates?.length || 0;
-        if (result.structuredErrors) {
-          for (const e of result.structuredErrors) {
-            sessionStats.allErrors.push({ lemma: e.lemma, rule: e.grammarRule?.rule });
-          }
-        }
-        if (result.grammarHints) {
-          sessionStats.allHints.push(...result.grammarHints);
-        }
-        addSubagentChat('Processor', result.rawPrompt || 'No prompt', result.rawResponse || 'No response');
-        writeRuntimeStateSoon();
-
-        // Discourse memory (Phase M, record-only — see design doc §7).
-        // Fire-and-forget: a failure here must never affect the live loop.
-        // Prefer the cascade's clean transcript for audio turns; falls
-        // back to the raw batched text for text-only turns.
-        recordUtterance({
-          userId,
-          sessionId: getSessionId(),
-          turnSeq,
-          language: targetLang,
-          transcript: result.transcript || batchUtterance,
-          analysis: result.analysis,
-        }).then((utteranceId) => {
-          if (result.structuredErrors?.length) {
-            recordErrorObservations({
-              userId,
-              language: targetLang,
-              utteranceId,
-              errors: result.structuredErrors,
-            }).catch(() => {});
-          }
-        }).catch(() => {});
-
-        // Emit structured processor events for dashboard.
-        // Decorate each lexeme with its tracking status so the UI can color-code:
-        //   'tracked'  — DB row created or updated (color by performance: green/red/yellow/orange/blue)
-        //   'analyzed' — LLM classified but no DB row (function words, displayed as neutral grey)
-        //   'noop'     — looked up but no row modified (displayed but no change)
-        const trackingArr: ('tracked' | 'analyzed' | 'noop')[] =
-          (result.analysis as any)?.tracking || [];
-        const decoratedLexemes = (result.analysis?.lexemes || []).map((lex, i) => ({
-          ...lex,
-          tracking: trackingArr[i] || 'analyzed',
-        }));
-
-        emitEvent('processor.analysis', {
-          // turnSeq of the last (most recent) user turn in this batch —
-          // when PROCESSOR_TURN_INTERVAL > 1 this analysis covers multiple
-          // prior turns joined into `utterance`, but the frontend still
-          // needs a single anchor point to attach it to; the newest turn
-          // in the batch is the natural choice since the batch only fires
-          // once that turn lands.
-          turnSeq,
-          utterance: batchUtterance,
-          lexemes: decoratedLexemes,
-          srsUpdates: result.srsUpdates || [],
-          lexemeCount: result.analysis?.lexemes?.length || 0,
-          srsUpdateCount: result.srsUpdates?.length || 0,
-          errors: result.errors,
-          structuredErrors: result.structuredErrors || [],
-          grammarHints: result.grammarHints || [],
-          supervisorTriggers: result.supervisorTriggers || [],
-        });
-        emitEvent('processor.raw', {
-          prompt: (result.rawPrompt || '').substring(0, 4000),
-          response: (result.rawResponse || '').substring(0, 4000),
-        });
-
-        // === DEMO MODE: mirror the processor's tracked words onto the
-        // LiveKit data channel so the marketing site's live memory graph
-        // can render them in real time. Only active when
-        // DEMO_SESSION_TIME_LIMIT_MS is set (this worktree only — see
-        // ROADMAP.md in the marketing-site repo; production's own copy of
-        // this file is untouched). Deliberately reads the same
-        // decoratedLexemes the dashboard's SSE stream already gets, just
-        // delivered over the room's own (already-public) data channel
-        // instead of the admin dashboard's not-yet-exposed SSE endpoint.
-        if (process.env.DEMO_SESSION_TIME_LIMIT_MS && decoratedLexemes.length > 0) {
-          try {
-            // The graph is the only proof a visitor gets that anything
-            // was actually processed, so it needs the two distinctions the
-            // processor already makes and used to discard here:
-            //   - `exposed` — the tutor said it and they repeated it. New
-            //     to them, not yet evidence of knowing it (echo gate,
-            //     supervisor-functions.ts §3.3).
-            //   - `tracked` + isNew — they produced it unprompted, first
-            //     time. That's the good one, and it should look like it.
-            // Mastery comes from FSRS state (0 new / 1 learning / 2 review
-            // / 3 relearning) and the grade the word just earned, matched
-            // back through lexemeIndex.
-            const updateByIndex = new Map<number, any>(
-              (result.srsUpdates || []).map((u: any) => [u.lexemeIndex, u]),
+          : null;
+      void processorTasks.run(() => Promise.resolve(
+        byoLlm ?? resolveAnalysisEndpoint('PROCESSOR', { allowCloud: usesTextOnlyProcessor }),
+      ).then((endpoint) => {
+        if (!isInputCurrent()) return;
+        console.log(`[Processor] Analysis via ${endpoint.source}: ${endpoint.model}`);
+        if (evidencePacket) {
+          void runShadow(evidencePacket, endpoint)
+            .then((result) => trace('evidence.shadow', JSON.stringify(result)))
+            .catch(() =>
+              console.warn(
+                '[Evidence] Shadow observation could not be persisted; conversation unaffected',
+              ),
             );
-            const payload = JSON.stringify({
-              type: 'linglang.demo.words',
-              lexemes: decoratedLexemes.map((lex: any, i: number) => {
-                const upd = updateByIndex.get(i);
-                return {
-                  lemma: lex.lemma,
-                  translation: lex.translation,
-                  tracking: lex.tracking,
-                  // Tutor-introduced, or produced cold for the first time.
-                  isNew: lex.tracking === 'exposed' ? true : upd?.isNew ?? false,
-                  // Only meaningful for graded words; absent for exposures.
-                  grade: upd?.grade,
-                  state: upd?.newState,
-                };
-              }),
+        }
+        return runProcessor(userId, batchUtterance, lastExchange, {
+          maxLexemes,
+          useGemini: false,
+          llmUrl: endpoint.url,
+          llmModel: endpoint.model,
+          llmKey: endpoint.key,
+          recentHistory: lastExchange,
+          historyMessages,
+          tutorRecentText: srsTutorAtUtterance,
+          ...processorIdentity,
+          // STT already transcribed this turn (see configureTranscription
+          // above) — hand it over so the processor skips its own pass 1 and
+          // grading stays anchored to the SAME text the conversation saw.
+          knownTranscript: gradingTranscript,
+        })
+          .then((result) => {
+            if (!isInputCurrent()) return;
+            lastProcessorRun = {
+              at: Date.now(),
+              batch: processorBatch,
+              analysisLexemeCount: result.analysis?.lexemes?.length || 0,
+              srsUpdateCount: result.srsUpdates?.length || 0,
+              errors: result.errors,
+              rawPrompt: result.rawPrompt,
+              rawResponse: result.rawResponse,
+              // These three feed buildDynamicInstructions's tail lines directly —
+              // they must be here for the error/hint/pronunciation lines to work.
+              structuredErrors: result.structuredErrors,
+              grammarHints: result.grammarHints,
+            };
+
+            // Give the text-only planner eyes on what the user said: swap the
+            // opaque audio placeholder for the words the processor extracted.
+            // (Only target-language words + substitutions are tagged now, so
+            // pure-native chatter keeps its placeholder — still better than
+            // nothing for the turns that matter.)
+            const heardForms = (result.analysis?.lexemes ?? [])
+              .map((l: any) => l.form || l.lemma)
+              .filter(Boolean);
+            // The STT-inline transcript already gives the planner/LLM real
+            // words in the turn text itself; the lexeme-forms annotation and
+            // the registry transcript are only worth writing when the inline
+            // transcription failed (placeholder-only turn).
+            // Placeholder turns only: a realtime turn already holds the learner's
+            // real words, and this would overwrite them with "(heard: ...)".
+            if (audioAttachment && placeholderTurn && !inlineTranscript && heardForms.length > 0) {
+              history.annotateUserTurnByAudioKey(
+                audioAttachment.audioId,
+                `(heard: ${heardForms.join(' ')})`,
+              );
+            }
+            if (audioAttachment && placeholderTurn && !inlineTranscript && result.transcript) {
+              setAudioTranscript(audioAttachment.audioId, result.transcript);
+              void archiveTurn({
+                role: 'learner',
+                turnId: sourceTurnId,
+                text: result.transcript,
+                status: 'corrected',
+                revisionOf: typeof archivedEventId === 'string' ? archivedEventId : undefined,
+                source: 'processor-transcript',
+                interrupted: null,
+              });
+            }
+
+            // Adaptive: track error count for error density computation
+            const errorCount = (result.analysis?.lexemes ?? []).filter(
+              (l: any) => l.performance === 'wrong_use' || l.performance === 'recall_fail',
+            ).length;
+            recentErrorCounts.push(errorCount);
+            if (recentErrorCounts.length > MAX_RECENT) recentErrorCounts.shift();
+
+            // Mix-throttle decay: a distress notch releases only after a run
+            // of clean turns — the learner has to re-earn immersion, it never
+            // snaps back the moment they stop complaining.
+            if (mixThrottleNotches > 0) {
+              if (errorCount === 0) {
+                cleanRunsSinceThrottle++;
+                if (cleanRunsSinceThrottle >= THROTTLE_DECAY_RUNS) {
+                  mixThrottleNotches--;
+                  cleanRunsSinceThrottle = 0;
+                  trace(
+                    'mix.throttle',
+                    `notches=${mixThrottleNotches} (decayed after ${THROTTLE_DECAY_RUNS} clean runs)`,
+                  );
+                }
+              } else {
+                cleanRunsSinceThrottle = 0;
+              }
+            }
+
+            // Accumulate for session summary
+            sessionStats.totalSrsUpdates += result.srsUpdates?.length || 0;
+            if (result.structuredErrors) {
+              for (const e of result.structuredErrors) {
+                sessionStats.allErrors.push({ lemma: e.lemma, rule: e.grammarRule?.rule });
+              }
+            }
+            if (result.grammarHints) {
+              sessionStats.allHints.push(...result.grammarHints);
+            }
+            sessionRecap.noteProcessorResult(result);
+            addSubagentChat(
+              'Processor',
+              result.rawPrompt || 'No prompt',
+              result.rawResponse || 'No response',
+            );
+            writeRuntimeStateSoon();
+
+            // Discourse memory (Phase M, record-only — see design doc §7).
+            // Fire-and-forget: a failure here must never affect the live loop.
+            // Prefer the cascade's clean transcript for audio turns; falls
+            // back to the raw batched text for text-only turns.
+            recordUtterance({
+              userId,
+              sessionId: getSessionId(),
+              turnSeq,
+              language: processorIdentity.targetIso,
+              transcript: result.transcript || batchUtterance,
+              analysis: result.analysis,
+            })
+              .then((utteranceId) => {
+                if (isInputCurrent() && result.structuredErrors?.length) {
+                  recordErrorObservations({
+                    userId,
+                    language: processorIdentity.targetIso,
+                    utteranceId,
+                    errors: result.structuredErrors,
+                  }).catch(() => {});
+                }
+              })
+              .catch(() => {});
+
+            // Emit structured processor events for dashboard.
+            // Decorate each lexeme with its tracking status so the UI can color-code:
+            //   'tracked'  — DB row created or updated (color by performance: green/red/yellow/orange/blue)
+            //   'analyzed' — LLM classified but no DB row (function words, displayed as neutral grey)
+            //   'noop'     — looked up but no row modified (displayed but no change)
+            const trackingArr: ('tracked' | 'analyzed' | 'noop')[] =
+              (result.analysis as any)?.tracking || [];
+            const decoratedLexemes = (result.analysis?.lexemes || []).map((lex, i) => ({
+              ...lex,
+              tracking: trackingArr[i] || 'analyzed',
+            }));
+
+            emitEvent('processor.analysis', {
+              // turnSeq of the last (most recent) user turn in this batch —
+              // when PROCESSOR_TURN_INTERVAL > 1 this analysis covers multiple
+              // prior turns joined into `utterance`, but the frontend still
+              // needs a single anchor point to attach it to; the newest turn
+              // in the batch is the natural choice since the batch only fires
+              // once that turn lands.
+              turnSeq: srsTurnContext?.turnSeq ?? turnSeq,
+              // Realtime spans are keyed by itemId in the UI (turnSeq can repeat
+              // when a generation covers several utterances), so pass it through
+              // for analysis attachment.
+              itemId: rtSpan?.itemId ?? (srsInsightsEnabled() ? sourceTurnId : null),
+              utterance: batchUtterance,
+              lexemes: decoratedLexemes,
+              srsUpdates: result.srsUpdates || [],
+              lexemeCount: result.analysis?.lexemes?.length || 0,
+              srsUpdateCount: result.srsUpdates?.length || 0,
+              errors: result.errors,
+              structuredErrors: result.structuredErrors || [],
+              grammarHints: result.grammarHints || [],
+              supervisorTriggers: result.supervisorTriggers || [],
             });
-            ctx.room.localParticipant?.publishData(new TextEncoder().encode(payload), {
-              reliable: true,
-              topic: 'linglang-demo-events',
+            emitEvent('processor.raw', {
+              prompt: (result.rawPrompt || '').substring(0, 4000),
+              response: (result.rawResponse || '').substring(0, 4000),
             });
-          } catch (err: any) {
-            console.warn('[Tutor-ED] demo word-event publish failed:', err?.message);
+            if (srsTurnContext) {
+              try {
+                const outcomes = buildSrsOutcomes({
+                  ...srsTurnContext,
+                  lexemes: result.analysis?.lexemes ?? [],
+                  updates: result.srsUpdates ?? [],
+                  tracking: (result.analysis as any)?.tracking ?? [],
+                  persistenceFailed: result.errors.some((error) => /SRS update failed/i.test(error)),
+                });
+                if (outcomes.outcomes.length) emitEvent('srs.outcomes', { ...outcomes });
+              } catch { console.warn('[SRS insights] Outcome observation unavailable'); }
+            }
+
+            // === DEMO MODE: mirror the processor's tracked words onto the
+            // LiveKit data channel so the marketing site's live memory graph
+            // can render them in real time. Only active when
+            // DEMO_SESSION_TIME_LIMIT_MS is set (this worktree only — see
+            // ROADMAP.md in the marketing-site repo; production's own copy of
+            // this file is untouched). Deliberately reads the same
+            // decoratedLexemes the dashboard's SSE stream already gets, just
+            // delivered over the room's own (already-public) data channel
+            // instead of the admin dashboard's not-yet-exposed SSE endpoint.
+            if (process.env.DEMO_SESSION_TIME_LIMIT_MS && decoratedLexemes.length > 0) {
+              try {
+                // The graph is the only proof a visitor gets that anything
+                // was actually processed, so it needs the two distinctions the
+                // processor already makes and used to discard here:
+                //   - `exposed` — the tutor said it and they repeated it. New
+                //     to them, not yet evidence of knowing it (echo gate,
+                //     supervisor-functions.ts §3.3).
+                //   - `tracked` + isNew — they produced it unprompted, first
+                //     time. That's the good one, and it should look like it.
+                // Mastery comes from FSRS state (0 new / 1 learning / 2 review
+                // / 3 relearning) and the grade the word just earned, matched
+                // back through lexemeIndex.
+                const updateByIndex = new Map<number, any>(
+                  (result.srsUpdates || []).map((u: any) => [u.lexemeIndex, u]),
+                );
+                const payload = JSON.stringify({
+                  type: 'linglang.demo.words',
+                  lexemes: decoratedLexemes.map((lex: any, i: number) => {
+                    const upd = updateByIndex.get(i);
+                    return {
+                      lemma: lex.lemma,
+                      translation: lex.translation,
+                      tracking: lex.tracking,
+                      // Tutor-introduced, or produced cold for the first time.
+                      isNew: lex.tracking === 'exposed' ? true : (upd?.isNew ?? false),
+                      // Only meaningful for graded words; absent for exposures.
+                      grade: upd?.grade,
+                      state: upd?.newState,
+                    };
+                  }),
+                });
+                ctx.room.localParticipant?.publishData(new TextEncoder().encode(payload), {
+                  reliable: true,
+                  topic: 'linglang-demo-events',
+                });
+              } catch (err: any) {
+                console.warn('[Tutor-ED] demo word-event publish failed:', err?.message);
+              }
+            }
+
+            if (result.errors.length) {
+              console.warn('[Processor] Errors:', result.errors);
+            }
+
+            // Any processor run is a potential supervisor trigger (signals accumulate for timer-based replanning).
+            if ((result.analysis?.lexemes?.length || 0) > 0) {
+              queuePlannerSignal('processor_analysis', plannerSignalScope);
+            }
+            if ((result.srsUpdates?.length || 0) > 0) {
+              queuePlannerSignal('srs_updated', plannerSignalScope);
+            }
+
+            // Handle immediate-action triggers from the processor
+            // (language change, difficulty adjustment, goal change, session feedback)
+            if (result.supervisorTriggers && result.supervisorTriggers.length > 0) {
+              handleSupervisorTriggers(result.supervisorTriggers, plannerSignalScope).catch((err) => {
+                console.error('[Trigger] Handler failed:', err);
+              });
+            }
+
+            // Mark so supervisor considers a refresh on the next timer tick.
+            // Also refresh DB cache since SRS state has changed — and drop the
+            // learner-view cache so the frontier reflects it on the very next
+            // prompt build instead of waiting out the TTL (§2: "clearing the
+            // due queue mid-session changes tutor behavior within a turn").
+            if ((result.srsUpdates?.length || 0) > 0) {
+              void refreshDbContext(isInputCurrent).catch((error) => {
+                trace('planner.cache.refresh_failed', String(error).slice(0, 240));
+              });
+              invalidateLearnerView(userId, processorIdentity.targetIso);
+              // Curriculum coverage (no-op today — no content has been ingested
+              // yet, so no user_content_progress row is ever 'active'; wired
+              // now so it starts working the moment Phase 2 ingests a source).
+              recomputeActiveChunkCoverage(userId, processorIdentity.targetIso).catch(() => {});
+            }
+            writeRuntimeStateSoon();
+            refreshInstructions().catch(() => {});
+          })
+          .catch((err) => {
+            console.error('[Processor] Failed:', err);
+            trace('processor.error', String(err));
+          });
+      }), isInputCurrent).catch((error) => {
+        trace('processor.task.failed', `turn=${turnSeq} language=${processorIdentity.targetIso} reason=${String(error).slice(0, 160)}`);
+      });
+    };
+
+    // Realtime mode: deltas (isFinal=false) never reach the cascaded handler —
+    // they feed the segmenter, which re-enters it once per real utterance.
+    session.on(voice.AgentSessionEventTypes.UserInputTranscribed, async (ev: any) => {
+      // Grounding only: lets remember_preference confirm a name was actually said.
+      learnerSpeech.note(ev.transcript || ev.text || '', { final: ev.isFinal === true });
+      // Any transcription at all — partial or final — proves the learner made
+      // a real turn, so a generation that follows must not be treated as stray.
+      if (strayGuard) strayGuard.noteLearnerSpeech();
+      if (rtTracker) {
+        if (ev.isFinal && (ev.transcript || ev.text || '').trim()) {
+          commitPttAfterFinalTranscript();
+        }
+        // LIVE TRANSCRIPT (2026-09-09): the plugin streams partial input
+        // transcription as the learner speaks. Previously these were dropped
+        // (`if (!ev.isFinal) return` below), so the learner's words only
+        // appeared after Gemini closed the turn — the "transcript isn't live"
+        // complaint. Push the in-flight span to the UI; the finalized
+        // utterance replaces it on the same itemId.
+        if (!ev.isFinal) {
+          const liveText = rtTracker.currentText || (ev.transcript || ev.text || '').trim();
+          if (liveText) {
+            emitEvent('user.transcript.partial', {
+              text: liveText,
+              // Use the SDK event's base generation id first. The tracker may
+              // append `#segment` to its internal id for barge-ins, while the
+              // final transcript arrives with the base id; emitting the base
+              // here lets the frontend morph partial -> final in place.
+              itemId: ev.itemId || rtTracker.currentItemId || null,
+              source: 'gemini-live-input-transcription',
+              verified: false,
+            });
           }
         }
-
-        if (result.errors.length) {
-          console.warn('[Processor] Errors:', result.errors);
+        // Native learning must wait for the provider final. Feeding interim
+        // text to the grace timer would grade fragments during ordinary pauses.
+        if ((!useGeminiInputTranscription && independentSpeechSupported(langConfig.code)) || ev.isFinal) {
+          rtTracker.onTranscription(ev.itemId, ev.transcript || ev.text || '', !!ev.isFinal);
         }
-
-        // Any processor run is a potential supervisor trigger (signals accumulate for timer-based replanning).
-        if ((result.analysis?.lexemes?.length || 0) > 0) {
-          pendingSignals.push('processor_analysis');
-        }
-        if ((result.srsUpdates?.length || 0) > 0) {
-          pendingSignals.push('srs_updated');
-        }
-
-        // Handle immediate-action triggers from the processor
-        // (language change, difficulty adjustment, goal change, session feedback)
-        if (result.supervisorTriggers && result.supervisorTriggers.length > 0) {
-          handleSupervisorTriggers(result.supervisorTriggers).catch((err) => {
-            console.error('[Trigger] Handler failed:', err);
-          });
-        }
-
-        // Mark so supervisor considers a refresh on the next timer tick.
-        // Also refresh DB cache since SRS state has changed — and drop the
-        // learner-view cache so the frontier reflects it on the very next
-        // prompt build instead of waiting out the TTL (§2: "clearing the
-        // due queue mid-session changes tutor behavior within a turn").
-        if ((result.srsUpdates?.length || 0) > 0) {
-          refreshDbContext();
-          invalidateLearnerView(userId, targetLang);
-          // Curriculum coverage (no-op today — no content has been ingested
-          // yet, so no user_content_progress row is ever 'active'; wired
-          // now so it starts working the moment Phase 2 ingests a source).
-          recomputeActiveChunkCoverage(userId, targetLang).catch(() => {});
-        }
-        writeRuntimeStateSoon();
-        refreshInstructions().catch(() => {});
-      }).catch((err) => {
-        console.error('[Processor] Failed:', err);
-        trace('processor.error', String(err));
-      });
-      });
+        return;
+      }
+      await userInputTranscribedHandler(ev);
     });
 
     // Cleanup timer on disconnect
     ctx.room.once('disconnected', () => {
       clearInterval(planTimer);
       clearInterval(stuckWatchdog);
+      cleanupRealtimeAudio('room-disconnected');
     });
 
     // === PUSH-TO-TALK TURN CONTROL (2026-07-10) ===
@@ -2409,6 +4532,34 @@ export default defineAgent({
     //     turn is cleared instead — committing an empty turn would make
     //     the agent reply to nothing.
     //   {type:'cancel'} — swipe-up cancel: discard the pending turn.
+    const realtimePttEnd = new RealtimePttEnd(
+      async () => {
+        if (voiceSessionClosed || !isNativeRealtime) return;
+        const rt = (agent as any)._agentActivity?.realtimeSession;
+        if (!rt) throw new Error('No active realtime session at PTT release');
+        try {
+          await rt.commitAudio();
+          trace('ptt.audio_stream_end', 'flushed realtime input before transcript wait');
+        } finally {
+          if (rtIndependentStt?.flushActive('ptt-release')) {
+            trace('rt.independent_stt.flush', 'active segment closed on PTT release');
+          }
+        }
+      },
+      (error) => console.warn('[PTT] Realtime stream-end failed:', String(error)),
+      (llmService as any).model === 'gemini-3.8-live'
+        ? () => {
+            if (voiceSessionClosed) return;
+            const rt = (agent as any)._agentActivity?.realtimeSession;
+            if (!rt) throw new Error('No active realtime session during PTT tail');
+            // 20ms PCM16 silence at 16kHz. Provider-only: never enters the
+            // microphone capture, independent ASR, or learner evidence.
+            rt.sendClientEvent({ type: 'realtime_input', value: { audio: {
+              mimeType: 'audio/pcm;rate=16000', data: Buffer.alloc(640).toString('base64'),
+            } } });
+          }
+        : undefined,
+    );
     let pttCommitPending = false;
     let pttCommitTimer: NodeJS.Timeout | null = null;
     // Hold-state tracking (2026-07-11): lets the transcript handler tell
@@ -2426,74 +4577,158 @@ export default defineAgent({
     // user watched their words "send" mid-hold and read it as VAD
     // bypassing PTT (live report). Segments now buffer here and emit as
     // ONE combined message at commit.
-    let pttSegmentTexts: string[] = [];
+    let pttSegmentTexts: { text: string; scope: typeof session.userData; language: string; signal: string | null }[] = [];
     // Parallel to pttSegmentTexts — audio dump keys for in-chat playback.
     let pttSegmentAudioIds: string[] = [];
-    ctx.room.on('dataReceived' as any, (payload: Uint8Array, _participant: any, _kind: any, topic?: string) => {
-      if (topic !== 'linglang.ptt') return;
-      try {
-        const msg = JSON.parse(new TextDecoder().decode(payload));
-        if (msg.type === 'mode') {
-          const manual = msg.mode === 'ptt';
-          pttMode = manual ? 'ptt' : 'handsFree';
-          if (!manual) pttHeld = false;
-          session.updateOptions({ turnHandling: { turnDetection: manual ? 'manual' : null } });
-          trace('ptt.mode', `${msg.mode} → turnDetection=${manual ? 'manual' : 'auto'}`);
-        } else if (msg.type === 'hold') {
-          pttHeld = true;
-          trace('ptt.hold', 'press started');
-        } else if (msg.type === 'release') {
-          pttHeld = false;
-          pttCommitPending = true;
-          if (pttCommitTimer) clearTimeout(pttCommitTimer);
-          // 12s, was 4s (2026-07-10, live failure): VAD end-of-speech can
-          // lag the mic mute by several seconds and a degenerate
-          // transcription decode ran 5.9s — the 4s timer fired first. And
-          // the old timeout action, clearUserTurn(), RESTARTS the STT node
-          // ("agent.sttNode.start" right after every timeout in the log),
-          // which killed the in-flight transcription and orphaned the turn
-          // entirely — the agent just went silent. Timeout now COMMITS
-          // whatever the turn holds instead: worst case the agent responds
-          // to a sparse turn, which beats responding to nothing. cancel
-          // (deliberate user gesture) remains the only clearUserTurn path.
-          pttCommitTimer = setTimeout(() => {
-            if (!pttCommitPending) return;
+    const { createFeedbackRefreshHandler } = await import('./lib/tutor-feedback-refresh.js');
+    const feedbackRefresh = createFeedbackRefreshHandler({
+      userId, language: () => targetLang, closed: () => voiceSessionClosed || isDemoSession,
+      refresh: async () => {
+        invalidateLearnerView(userId, targetLang);
+        await refreshInstructions();
+        trace('feedback.refreshed', `language=${targetLang}; coaching refreshed, not proof of model adherence`);
+      },
+    });
+    ctx.room.on('dataReceived' as any, (payload: Uint8Array, participant: any, _kind: any, topic?: string) => {
+      void feedbackRefresh(payload, participant, topic).catch(() => trace('feedback.refresh_failed', 'Preference refresh failed'));
+    });
+    ctx.room.on(
+      'dataReceived' as any,
+      (payload: Uint8Array, _participant: any, _kind: any, topic?: string) => {
+        if (topic !== 'linglang.ptt' || voiceSessionClosed || rtRealtimeCleanupStarted) return;
+        try {
+          const msg = JSON.parse(new TextDecoder().decode(payload));
+          if (msg.type === 'mode') {
+            realtimePttEnd.cancel();
             pttCommitPending = false;
-            trace('ptt.commit.timeout', 'no transcript within 12s of release — committing as-is');
-            try { session.commitUserTurn(); } catch { /* nothing to commit — fine */ }
-            // 2026-07-11: flush whatever was buffered from mid-hold segments
-            // — the ONLY other flush site is inside the UserInputTranscribed
-            // handler below, gated on a NEW transcript arriving. On a timeout
-            // (no new transcript came, that's WHY it timed out) that handler
-            // never runs, so buffered segments — and their audio-dump ids,
-            // meaning the in-chat playback feature — silently never reached
-            // the frontend. The conversation reply itself was never affected
-            // (that reads the SDK's own turn state, not this buffer); this
-            // only fixes the user's chat bubble + audio player going missing.
-            if (pttSegmentTexts.length > 0) {
-              emitEvent('user.transcript', {
-                text: pttSegmentTexts.join(' '),
-                isFinal: true,
-                turnSeq: totalUserTurns,
-                audioIds: pttSegmentAudioIds,
-              });
+            if (pttCommitTimer) clearTimeout(pttCommitTimer);
+            pttCommitTimer = null;
+            pttSegmentTexts = [];
+            pttSegmentAudioIds = [];
+            const manual = msg.mode === 'ptt';
+            pttMode = manual ? 'ptt' : 'handsFree';
+            if (!manual) pttHeld = false;
+            // Gemini owns server VAD even during PTT: manual SDK detection does
+            // not switch Google's server detection off. Never fall back to null
+            // on hands-free, which re-enables local interruption bookkeeping.
+            session.updateOptions({ turnHandling: { turnDetection: manual && (!isNativeRealtime || isQwenRealtime) ? 'manual' : isNativeRealtime ? 'realtime_llm' : null } });
+            const rt = (agent as any)._agentActivity?.realtimeSession;
+            rt?.setManualTurnDetection?.(manual);
+            trace('ptt.mode', `${msg.mode} → turnDetection=${isNativeRealtime && !isQwenRealtime ? 'realtime_llm (provider VAD)' : manual ? 'manual' : 'auto'}`);
+          } else if (msg.type === 'hold') {
+            realtimePttEnd.cancel();
+            pttCommitPending = false;
+            if (pttCommitTimer) clearTimeout(pttCommitTimer);
+            pttCommitTimer = null;
+            if (!pttHeld) {
               pttSegmentTexts = [];
               pttSegmentAudioIds = [];
             }
-          }, 12000);
-          trace('ptt.release', 'awaiting final transcript to commit');
-        } else if (msg.type === 'cancel') {
-          pttHeld = false;
-          pttCommitPending = false;
-          pttSegmentTexts = [];
-          pttSegmentAudioIds = [];
-          if (pttCommitTimer) { clearTimeout(pttCommitTimer); pttCommitTimer = null; }
-          try { session.clearUserTurn(); } catch { /* no pending turn — fine */ }
-          trace('ptt.cancel', 'turn discarded');
+            pttHeld = true;
+            const rt = (agent as any)._agentActivity?.realtimeSession;
+            rt?.beginManualInput?.();
+            trace('ptt.hold', 'press started');
+          } else if (msg.type === 'release') {
+            pttHeld = false;
+            if (isNativeRealtime) realtimePttEnd.release();
+            pttCommitPending = true;
+            if (pttCommitTimer) clearTimeout(pttCommitTimer);
+            // 12s, was 4s (2026-07-10, live failure): VAD end-of-speech can
+            // lag the mic mute by several seconds and a degenerate
+            // transcription decode ran 5.9s — the 4s timer fired first. And
+            // the old timeout action, clearUserTurn(), RESTARTS the STT node
+            // ("agent.sttNode.start" right after every timeout in the log),
+            // which killed the in-flight transcription and orphaned the turn
+            // entirely — the agent just went silent. Timeout now COMMITS
+            // whatever the turn holds instead: worst case the agent responds
+            // to a sparse turn, which beats responding to nothing. cancel
+            // (deliberate user gesture) remains the only clearUserTurn path.
+            const releaseScope = session.userData;
+            const releaseLanguage = targetLang;
+            const timer = setTimeout(() => {
+              if (!pttCommitPending || pttCommitTimer !== timer || pttHeld) return;
+              pttCommitPending = false;
+              pttCommitTimer = null;
+              if (voiceSessionClosed || rtRealtimeCleanupStarted || pttMode !== 'ptt' || releaseScope !== session.userData || releaseLanguage !== targetLang ||
+                  pttSegmentTexts.some(segment => segment.scope !== session.userData || segment.language !== targetLang)) {
+                pttSegmentTexts = [];
+                pttSegmentAudioIds = [];
+                return;
+              }
+              trace('ptt.commit.timeout', isNativeRealtime
+                ? 'no transcript within 12s — UI flush only; provider owns realtime turn'
+                : 'no transcript within 12s of release — committing as-is');
+              try {
+                if (!isNativeRealtime) session.commitUserTurn();
+              } catch {
+                /* nothing to commit — fine */
+              }
+              // 2026-07-11: flush whatever was buffered from mid-hold segments
+              // — the ONLY other flush site is inside the UserInputTranscribed
+              // handler below, gated on a NEW transcript arriving. On a timeout
+              // (no new transcript came, that's WHY it timed out) that handler
+              // never runs, so buffered segments — and their audio-dump ids,
+              // meaning the in-chat playback feature — silently never reached
+              // the frontend. The conversation reply itself was never affected
+              // (that reads the SDK's own turn state, not this buffer). The
+              // accepted text also owns one planner wakeup, independent of SRS.
+              if (pttSegmentTexts.length > 0) {
+                const signal = pttSegmentTexts.filter(segment => segment.signal).at(-1)?.signal;
+                if (signal) queuePlannerSignal(signal, releaseScope);
+                emitEvent('user.transcript', {
+                  text: pttSegmentTexts.map(segment => segment.text).join(' '),
+                  isFinal: true,
+                  turnSeq: totalUserTurns,
+                  audioIds: pttSegmentAudioIds,
+                });
+                pttSegmentTexts = [];
+                pttSegmentAudioIds = [];
+              }
+            }, 12000);
+            pttCommitTimer = timer;
+            trace('ptt.release', 'awaiting final transcript to commit');
+          } else if (msg.type === 'cancel') {
+            realtimePttEnd.cancel();
+            pttHeld = false;
+            pttCommitPending = false;
+            pttSegmentTexts = [];
+            pttSegmentAudioIds = [];
+            if (pttCommitTimer) {
+              clearTimeout(pttCommitTimer);
+              pttCommitTimer = null;
+            }
+            try {
+              session.clearUserTurn();
+            } catch {
+              /* no pending turn — fine */
+            }
+            trace('ptt.cancel', 'turn discarded');
+          }
+        } catch (err) {
+          console.warn('[PTT] Bad data message:', String(err).slice(0, 80));
         }
-      } catch (err) {
-        console.warn('[PTT] Bad data message:', String(err).slice(0, 80));
-      }
+      },
+    );
+
+    session.on(voice.AgentSessionEventTypes.Close, (ev: any) => {
+      voiceSessionClosed = true;
+      realtimePttEnd.cancel();
+      pttCommitPending = false;
+      if (pttCommitTimer) clearTimeout(pttCommitTimer);
+      pttCommitTimer = null;
+      pttSegmentTexts = [];
+      pttSegmentAudioIds = [];
+      teachingVisuals.close();
+      showRecap('close');
+      chatCards.close();
+      cleanupRealtimeAudio('session-close');
+      for (const [lang, tally] of coverageTallies) trace('lexicalLint.session', `lang=${lang} ${tally.summary()}`);
+      trace('session.closed', String(ev.reason || 'closed'));
+      // A dead voice session must not remain as a healthy room participant.
+      // VoiceControl already detects agent departure and shows reconnect UI.
+      void ctx.room.disconnect().catch((error: unknown) => {
+        console.warn('[Session] Disconnect after close failed:', String(error));
+      });
     });
 
     session.on(voice.AgentSessionEventTypes.Error, (ev: any) => {
@@ -2502,7 +4737,23 @@ export default defineAgent({
     });
 
     session.on(voice.AgentSessionEventTypes.SpeechCreated, (ev: any) => {
-      trace('session.speech_created', `source=${ev.source}`);
+      trace('session.speech_created', `source=${ev.source} userInitiated=${!!ev.userInitiated}`);
+      // Realtime generations all arrive with userInitiated=false (only an
+      // explicit generateReply() sets it), so the guard has to decide from
+      // session state whether this turn was earned. Interrupt before the
+      // handle is authorized and the generation never plays.
+      if (!strayGuard || ev.userInitiated) return;
+      if (strayGuard.onGenerationStart()) {
+        trace(
+          'session.stray_generation_cancelled',
+          `gen=${strayGuard.generationCount} source=${ev.source}`,
+        );
+        try {
+          ev.speechHandle?.interrupt?.(true);
+        } catch (err) {
+          trace('session.stray_generation_cancel_failed', String(err).slice(0, 120));
+        }
+      }
     });
 
     session.on(voice.AgentSessionEventTypes.AgentStateChanged, (ev: any) => {
@@ -2510,7 +4761,18 @@ export default defineAgent({
       emitEvent('agent.state_change', { from: ev.oldState || 'unknown', to: String(ev.newState) });
       // Watchdog liveness: 'thinking'/'speaking' start the stuck-timer;
       // any other state (listening/idle/initializing) clears it.
-      agentBusySince = (ev.newState === 'thinking' || ev.newState === 'speaking') ? Date.now() : null;
+      const wasBusy = agentBusySince !== null;
+      agentBusySince = ev.newState === 'thinking' || ev.newState === 'speaking' ? Date.now() : null;
+      // Stray-generation guard: the moment the tutor stops talking is the
+      // only reference point a phantom follow-up turn can be measured from.
+      if (strayGuard && wasBusy && agentBusySince === null) strayGuard.noteAgentTurnEnded();
+
+      // Flush adaptive context only after Gemini has stopped speaking. This
+      // keeps a coach packet from racing the active response or being treated
+      // as a fresh learner turn by the Live API.
+      if (ev.newState === 'listening' || ev.newState === 'idle') {
+        void flushPendingCoachNotes();
+      }
     });
 
     // Capture agent replies (LLM responses) for live chat view.
@@ -2537,9 +4799,30 @@ export default defineAgent({
         // no in-flight stream to race here (ConversationItemAdded fires once
         // per completed reply), so reading the counter live is both safe and
         // correct on this path.
-        const replyTurnSeq = isGemini ? totalUserTurns : currentExchangeTurnSeq;
-        emitEvent('agent.reply', { text: item.textContent, source: item.source || 'unknown', turnSeq: replyTurnSeq });
+        const replyTurnSeq = isNativeRealtime ? totalUserTurns : currentExchangeTurnSeq;
+        // item.id is the SDK's stable per-message id (responseId on the
+        // realtime path). The frontend keys the bubble on it so a generation
+        // that emits several assistant items no longer collapses them onto
+        // one `agent-<turnSeq>` key.
+        emitEvent('agent.reply', {
+          text: item.textContent,
+          source: item.source || 'unknown',
+          turnSeq: replyTurnSeq,
+          itemId: item.id ?? null,
+        });
+        void archiveTurn({
+          role: 'tutor',
+          turnId: String(item.id ?? crypto.randomUUID()),
+          text: item.textContent,
+          status: 'final',
+          interrupted: typeof item.interrupted === 'boolean' ? item.interrupted : null,
+          source: item.source || 'conversation-item',
+        });
         history.addAssistantTurn(item.textContent);
+
+        // Reply-length watchdog: measure the tutor's own verbosity so the
+        // length directive can escalate if the model keeps monologuing.
+        noteTutorReplyLength(item.textContent);
 
         // Comprehensible-input controller: measure how much of the reply
         // was actually in the target language. On a bad overshoot, refresh
@@ -2549,23 +4832,31 @@ export default defineAgent({
         lastTutorMixShare = measured;
         if (measured !== null) {
           const levelTarget = targetShareForLevel(userLevel);
-          trace('mix.measured', `share=${measured.toFixed(2)} levelTarget=${levelTarget.toFixed(2)} throttle=${mixThrottleNotches}`);
+          trace(
+            'mix.measured',
+            `share=${measured.toFixed(2)} levelTarget=${levelTarget.toFixed(2)} throttle=${mixThrottleNotches}`,
+          );
           if (measured > levelTarget + 0.25) {
             refreshInstructions().catch(() => {});
           }
         }
 
-        // Passive OOV measurement (learner-field spec §5.2, measure-only —
-        // no rewrite loop). Fire-and-forget: does its own DB read, never
-        // blocks the reply/TTS pipeline that already dispatched this text.
-        readLearnerView(userId, targetLang).then((view) => {
-          const frontierLemmas = [...view.dueWords, ...view.newWords].map((w) => w.lemma);
-          return measureReplyOov(userId, targetLang, item.textContent, frontierLemmas);
-        }).then((oov) => {
-          if (oov) {
-            trace('lexicalLint.oov', `rate=${oov.oovRate.toFixed(2)} (${oov.oovWords.length}/${oov.totalWords}) words=${oov.oovWords.slice(0, 8).join(',')}`);
-          }
-        }).catch(() => {});
+        // Known-word coverage of the tutor's target-language speech
+        // (frontier driver, 2026-11-21; replaces the OOV lint). Measure-only
+        // and fire-and-forget: never blocks the reply/TTS pipeline.
+        const coverageLang = targetLang;
+        measureReplyCoverage(userId, coverageLang, item.textContent)
+          .then((cov) => {
+            if (!cov) return;
+            let tally = coverageTallies.get(coverageLang);
+            if (!tally) coverageTallies.set(coverageLang, (tally = new CoverageTally()));
+            tally.add(cov);
+            trace(
+              'lexicalLint.coverage',
+              `lang=${coverageLang} coverage=${cov.coverage === null ? 'na' : cov.coverage.toFixed(2)} (${cov.knownTokens}/${cov.targetTokens}) targetShare=${cov.targetShare === null ? 'na' : cov.targetShare.toFixed(2)} unknown=${cov.unknownTarget.slice(0, 8).join(',')}`,
+            );
+          })
+          .catch(() => {});
       }
     });
 
@@ -2575,10 +4866,16 @@ export default defineAgent({
 
     session.on(voice.AgentSessionEventTypes.FunctionToolsExecuted, (ev: any) => {
       trace('session.function_tools_executed');
+      // The generation that reports a tool result is never preceded by learner
+      // speech (the tool-call turn already consumed it), so without this the
+      // guard would eat every tool-driven reply.
+      strayGuard?.noteToolExecuted();
     });
 
+    trackLearnerCapture(session, captureStats);
+
     // Additional debug events for RealtimeModel
-    if (isGemini) {
+    if (isNativeRealtime) {
       session.on('UserStateChanged' as any, (ev: any) => {
         trace('session.user_state_changed', String(ev.newState));
       });
@@ -2602,10 +4899,12 @@ export default defineAgent({
         // dead until the whole job is killed. Keep the session alive across
         // reconnects instead.
         closeOnDisconnect: false,
-      }
+      },
     });
 
     trace('session.start.done');
+    srsSessionStarted = true;
+    observeSrsSelection(startupSrsSelection, true);
     const activity = (session as any).activity;
     if (activity) {
       trace(
@@ -2677,17 +4976,26 @@ export default defineAgent({
         ? Object.getPrototypeOf(activity._currentSpeech)
         : null;
       if (speechHandleProto) {
-        if (typeof speechHandleProto._waitForScheduled === 'function' && !speechHandleProto.__traceWaitForScheduledPatched) {
+        if (
+          typeof speechHandleProto._waitForScheduled === 'function' &&
+          !speechHandleProto.__traceWaitForScheduledPatched
+        ) {
           const origWaitForScheduled = speechHandleProto._waitForScheduled;
-          speechHandleProto._waitForScheduled = function(this: any, ...args: any[]) {
-            trace('speechHandle._waitForScheduled', `speechId=${this?.id || 'unknown'} scheduled=${!!this?.scheduled}`);
+          speechHandleProto._waitForScheduled = function (this: any, ...args: any[]) {
+            trace(
+              'speechHandle._waitForScheduled',
+              `speechId=${this?.id || 'unknown'} scheduled=${!!this?.scheduled}`,
+            );
             return origWaitForScheduled.apply(this, args);
           };
           speechHandleProto.__traceWaitForScheduledPatched = true;
         }
-        if (typeof speechHandleProto._waitForAuthorization === 'function' && !speechHandleProto.__traceWaitForAuthorizationPatched) {
+        if (
+          typeof speechHandleProto._waitForAuthorization === 'function' &&
+          !speechHandleProto.__traceWaitForAuthorizationPatched
+        ) {
           const origWaitForAuthorization = speechHandleProto._waitForAuthorization;
-          speechHandleProto._waitForAuthorization = function(this: any, ...args: any[]) {
+          speechHandleProto._waitForAuthorization = function (this: any, ...args: any[]) {
             trace(
               'speechHandle._waitForAuthorization',
               `speechId=${this?.id || 'unknown'} interrupted=${!!this?.interrupted} authorized=${!!this?._authorized}`,
@@ -2696,9 +5004,12 @@ export default defineAgent({
           };
           speechHandleProto.__traceWaitForAuthorizationPatched = true;
         }
-        if (typeof speechHandleProto._authorizeGeneration === 'function' && !speechHandleProto.__traceAuthorizeGenerationPatched) {
+        if (
+          typeof speechHandleProto._authorizeGeneration === 'function' &&
+          !speechHandleProto.__traceAuthorizeGenerationPatched
+        ) {
           const origAuthorizeGeneration = speechHandleProto._authorizeGeneration;
-          speechHandleProto._authorizeGeneration = function(this: any, ...args: any[]) {
+          speechHandleProto._authorizeGeneration = function (this: any, ...args: any[]) {
             trace(
               'speechHandle._authorizeGeneration',
               `speechId=${this?.id || 'unknown'} interrupted=${!!this?.interrupted} scheduled=${!!this?.scheduled}`,
@@ -2724,12 +5035,26 @@ export default defineAgent({
     // We trigger the LLM by sending a system-style user message that
     // the LLM reads as "the user has just connected." Plain "..." was
     // too vague and the LLM defaulted to a generic "Olá, tudo bem?"
-    const openingInput = isDemoSession
-      // A demo visitor has no history to pick up from and has chosen
-      // nothing — the opening turn's whole job is to find out what
-      // they want to learn so the real conversation can start.
-      ? '[system: a brand-new visitor just connected, having chosen nothing — run your opening line now: say hello, ask what language they want to speak, and name the options. Keep it under 10 seconds, then stop and listen.]'
-      : '[system: the user has just connected — greet them and pick up where you left off]';
+    // First conversation in this language: onboarding has not finished and no
+    // earlier session exists to resume. Gets the first-session opening and the
+    // welcome card (config/prompts/first-session.ts). A demo visitor and a
+    // first session use buildOpeningInput; a returning learner keeps the
+    // frontier driver's buildOpeningCue (prior session as background).
+    const firstSession = inOnboarding && !languageUndecided && !greetingContext && lastSessionEndedAt === null
+      && startupMemory.source === 'none';
+    const openingInput = isDemoSession || firstSession
+      ? buildOpeningInput({
+        isDemoSession,
+        firstSession,
+        nativeLanguage: usersNativeLanguage,
+        targetLanguage: langConfig.name,
+        greetingContext,
+      })
+      : buildOpeningCue(usersNativeLanguage, greetingContext);
+    if (firstSession && !isDemoSession) {
+      chatCards.show(buildWelcomeCard(user.nativeLanguage || 'en', langConfig.name, langConfig.nativeName));
+      trace('onboarding.welcome_card', langConfig.code);
+    }
 
     console.log('[Tutor-ED] Sending initial greeting (LLM-generated)...');
     trace('session.generateReply.opening');
@@ -2751,15 +5076,13 @@ export default defineAgent({
     // after the fact. `midSessionChatCtxUpdate` is the same flag the plugin
     // derives from the model id, and it is already surfaced on the LLM
     // service (see the services.llm.capabilities trace above).
-    const canGenerateReply =
-      (llmService as any)?.capabilities?.midSessionChatCtxUpdate !== false;
+    const canGenerateReply = (llmService as any)?.capabilities?.midSessionChatCtxUpdate !== false;
 
-    // Only generateReply is blocked, not the Live API underneath it. Handing
-    // the model a user turn with turnComplete:true still produces a normal
-    // reply, and the plugin's isNewGeneration() treats the resulting
-    // modelTurn as a fresh generation, so the audio routes through the usual
-    // path. Verified directly against gemini-3.1-flash-live-preview: 170KB
-    // of audio plus a real greeting came back.
+    // The plugin configures Gemini 3.1 clientContent as initial history.
+    // Sending the opening there incurs a ~50s history-phase delay. Use the
+    // realtime input lane for a NEW spoken turn, like the plugin's own
+    // post-history question path. A production-config probe measured
+    // 50.7s for clientContent versus 0.73s for realtimeInput (same text/model).
     const seedOpeningTurn = (): boolean => {
       const realtimeSession = (agent as any)._agentActivity?.realtimeSession;
       const sendClientEvent = realtimeSession?.sendClientEvent?.bind(realtimeSession);
@@ -2768,17 +5091,19 @@ export default defineAgent({
         return false;
       }
       sendClientEvent({
-        type: 'content',
-        value: {
-          turns: [{ parts: [{ text: openingInput }], role: 'user' }],
-          turnComplete: true,
-        },
+        type: 'realtime_input',
+        value: { text: openingInput },
       });
-      trace('session.opening.seeded', 'model refuses generateReply — seeded a user turn instead');
+      trace(
+        'session.opening.seeded',
+        'model refuses generateReply — queued opening as realtime text input',
+      );
       return true;
     };
 
-    if (isGemini && !canGenerateReply) {
+    if (isQwenRealtime) {
+      trace('session.opening.skipped', 'qwen realtime requires user audio before response.create');
+    } else if (isGemini && !canGenerateReply) {
       seedOpeningTurn();
     } else {
       try {
@@ -2887,8 +5212,19 @@ export default defineAgent({
     // is awaited by the worker before the process exits — the write
     // actually completes here.
     ctx.addShutdownCallback(async () => {
+      console.log(
+        `[Tutor-ED] Capture: speechStarts=${captureStats.learnerSpeechStarts} transcripts=${captureStats.learnerTranscripts} archive=${captureStats.transcriptRetention ? 'on' : 'off (demo)'}`,
+      );
       try {
-        await persistSessionSummaryAsync(userId, targetLang, sessionStartedAt, runningSummary, sessionStats);
+        await persistSessionSummaryAsync(
+          userId,
+          targetLang,
+          sessionStartedAt,
+          runningSummary,
+          history.getCanonicalTurns(),
+          sessionStats,
+          captureStats,
+        );
       } catch (err) {
         console.warn('[Tutor-ED] Session summary failed in shutdown:', String(err).slice(0, 120));
       }
@@ -2905,7 +5241,10 @@ export default defineAgent({
       ctx.addShutdownCallback(async () => {
         try {
           const seconds = (Date.now() - geminiSessionStartedAt) / 1000;
-          const ratePerSecond = parseInt(process.env.GOOGLE_REALTIME_MICROS_PER_SECOND || '350', 10);
+          const ratePerSecond = parseInt(
+            process.env.GOOGLE_REALTIME_MICROS_PER_SECOND || '350',
+            10,
+          );
           const micros = Math.round(seconds * ratePerSecond);
           if (isDemoSession) {
             const { recordDemoUsage } = await import('./lib/demo-budget.js');
@@ -2915,7 +5254,10 @@ export default defineAgent({
             await recordGoogleUsage(userId, micros);
           }
         } catch (err) {
-          console.warn('[Tutor-ED] Google usage accrual failed in shutdown:', String(err).slice(0, 120));
+          console.warn(
+            '[Tutor-ED] Google usage accrual failed in shutdown:',
+            String(err).slice(0, 120),
+          );
         }
       });
     }
@@ -2924,8 +5266,11 @@ export default defineAgent({
 
 // CLI entry point
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  cli.runApp(new WorkerOptions({
-    agent: fileURLToPath(import.meta.url),
-    agentName: process.env.LINGLANG_AGENT_NAME ?? 'linglang-tutor',
-  }));
+  cli.runApp(
+    new WorkerOptions({
+      agent: fileURLToPath(import.meta.url),
+      agentName: process.env.LINGLANG_AGENT_NAME ?? 'linglang-tutor',
+      initializeProcessTimeout: Number(process.env.LIVEKIT_INITIALIZE_PROCESS_TIMEOUT_MS || 10_000),
+    }),
+  );
 }

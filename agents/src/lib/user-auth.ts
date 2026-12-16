@@ -64,11 +64,18 @@ export interface CreateUserOpts {
   targetLanguage?: string;
   nativeLanguage?: string;
   proficiencyLevel?: string;
+  /** Household role (lib/household-auth.ts). Defaults to 'member'. */
+  role?: 'owner' | 'member';
+  /** Retention-notice acknowledgment captured at signup (null/absent = notice off). */
+  retentionAck?: { acknowledgedAt: Date; version: string } | null;
 }
 
-export async function createUser(opts: CreateUserOpts): Promise<void> {
+type UserWriter = Pick<typeof db, 'insert' | 'update'>;
+
+export async function createUser(opts: CreateUserOpts, writer: UserWriter = db): Promise<void> {
   const passwordHash = await hashPassword(opts.password);
-  await db.insert(users).values({
+  await writer.insert(users).values({
+    role: opts.role ?? 'member',
     id: opts.id,
     username: opts.username,
     passwordHash,
@@ -76,7 +83,16 @@ export async function createUser(opts: CreateUserOpts): Promise<void> {
     targetLanguage: opts.targetLanguage || null,
     nativeLanguage: opts.nativeLanguage || 'en',
     proficiencyLevel: opts.proficiencyLevel || 'beginner',
+    retentionNoticeVersion: opts.retentionAck?.version ?? null,
+    retentionNoticeAcknowledgedAt: opts.retentionAck?.acknowledgedAt ?? null,
   });
+}
+
+/** Owner/CLI password reset. Returns false when the user does not exist. */
+export async function setPassword(userId: string, password: string): Promise<boolean> {
+  const passwordHash = await hashPassword(password);
+  const rows = await db.update(users).set({ passwordHash }).where(sql`${users.id} = ${userId}`).returning({ id: users.id });
+  return rows.length > 0;
 }
 
 export interface ClaimUserOpts {
@@ -84,6 +100,7 @@ export interface ClaimUserOpts {
   username: string;
   password: string;
   email?: string;
+  retentionAck?: { acknowledgedAt: Date; version: string } | null;
 }
 
 // Attaches login credentials to an existing, still-unclaimed row (the
@@ -103,6 +120,12 @@ export async function claimUser(opts: ClaimUserOpts): Promise<boolean> {
       username: opts.username,
       passwordHash,
       email: opts.email || null,
+      ...(opts.retentionAck
+        ? {
+            retentionNoticeVersion: opts.retentionAck.version,
+            retentionNoticeAcknowledgedAt: opts.retentionAck.acknowledgedAt,
+          }
+        : {}),
     })
     .where(sql`${users.id} = ${opts.id} AND ${users.username} IS NULL`)
     .returning({ id: users.id });
@@ -126,4 +149,12 @@ export async function authenticateByUsername(
   const valid = await verifyPassword(password, user?.passwordHash ?? DUMMY_HASH);
   if (!user || !user.passwordHash || !valid) return null;
   return { id: user.id, username: user.username! };
+}
+
+/** Records that this user dismissed the retention banner for `version`. */
+export async function dismissRetentionBanner(userId: string, version: string): Promise<void> {
+  await db
+    .update(users)
+    .set({ retentionBannerDismissedVersion: version, retentionBannerDismissedAt: new Date() })
+    .where(eq(users.id, userId));
 }

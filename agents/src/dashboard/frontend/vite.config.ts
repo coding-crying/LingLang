@@ -1,39 +1,61 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
-import { VitePWA } from 'vite-plugin-pwa';
+import type { Plugin } from 'vite';
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+// LINGLANG_SW_KILL=1 builds a kill-switch worker at the same /sw.js URL and
+// stops the page from registering one (see docs/pwa-updates.md).
+const SW_KILL = process.env.LINGLANG_SW_KILL === '1';
+
+/**
+ * Emits sw.js from sw/sw.js (or sw/kill-switch.js) with a build id derived from
+ * the bundle, and clears what an earlier build left behind in outDir so hashed
+ * files do not pile up (emptyOutDir stays false: outDir's parent holds other files).
+ */
+function serviceWorkerPlugin(): Plugin {
+  let outDir = '';
+  return {
+    name: 'linglang-service-worker',
+    apply: 'build',
+    enforce: 'post',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    buildStart() {
+      try {
+        rmSync(join(outDir, 'assets'), { recursive: true, force: true });
+        for (const f of readdirSync(outDir)) {
+          if (f === 'registerSW.js' || /^workbox-.*\.js$/.test(f)) rmSync(join(outDir, f));
+        }
+      } catch {
+        /* first build: nothing to clean */
+      }
+    },
+    generateBundle(_options, bundle) {
+      const hash = createHash('sha256');
+      for (const name of Object.keys(bundle).sort()) {
+        const item = bundle[name];
+        hash.update(name).update(item.type === 'chunk' ? item.code : item.source);
+      }
+      const buildId = hash.digest('hex').slice(0, 12);
+      const template = readFileSync(
+        new URL(SW_KILL ? './sw/kill-switch.js' : './sw/sw.js', import.meta.url),
+        'utf8',
+      );
+      this.emitFile({ type: 'asset', fileName: 'sw.js', source: template.replaceAll('__BUILD_ID__', buildId) });
+    },
+  };
+}
 
 export default defineConfig({
+  define: { __SW_KILL__: JSON.stringify(SW_KILL) },
   plugins: [
     react(),
     tailwindcss(),
-    VitePWA({
-      registerType: 'autoUpdate',
-      // The built SPA is entered via Express's GET /dashboard route (not a
-      // static /app/ path prefix — see server.ts), so the service worker's
-      // controllable scope has to be '/dashboard', not '/'. A root scope
-      // would (once achievable — see the server.ts static mount) let the
-      // worker intercept /login and /api too.
-      scope: '/dashboard',
-      includeAssets: ['favicon-32.png', 'apple-touch-icon.png'],
-      manifest: {
-        id: '/dashboard',
-        name: 'LingLang',
-        short_name: 'LingLang',
-        description: 'Voice-first language tutor.',
-        start_url: '/dashboard',
-        scope: '/dashboard',
-        display: 'standalone',
-        background_color: '#060607',
-        theme_color: '#0485f7',
-        icons: [
-          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
-          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
-          { src: '/icon-maskable-192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
-          { src: '/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
-        ],
-      },
-    }),
+    serviceWorkerPlugin(),
   ],
   build: {
     outDir: '../public/app',
@@ -46,9 +68,11 @@ export default defineConfig({
     emptyOutDir: false,
     rollupOptions: {
       output: {
-        entryFileNames: 'assets/[name].js',
-        chunkFileNames: 'assets/[name].js',
-        assetFileNames: 'assets/[name].[ext]',
+        // Content-hashed names: the server caches assets/ for a year, and a
+        // deploy changes the names that index.html (no-cache) points at.
+        entryFileNames: 'assets/[name]-[hash].js',
+        chunkFileNames: 'assets/[name]-[hash].js',
+        assetFileNames: 'assets/[name]-[hash].[ext]',
       },
     },
   },

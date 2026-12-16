@@ -32,6 +32,10 @@ import { randomUUID } from 'node:crypto';
 
 export type EventType =
   | 'user.transcript'
+  | 'user.transcript.partial'   // in-flight learner speech, replaced by the final
+  | 'user.transcript.rejected'  // retract a provisional phantom by itemId
+  | 'teaching.visual'
+  | 'chat.card'         // tool feedback card (shared/chat-cards.ts), rendered with OpenUI
   | 'agent.reply'
   | 'agent.state_change'
   | 'planner.start'
@@ -41,6 +45,8 @@ export type EventType =
   | 'processor.analysis'
   | 'processor.raw'
   | 'processor.error'
+  | 'srs.selection'
+  | 'srs.outcomes'
   | 'service.init'
   | 'services.health'
   | 'llm.routing'

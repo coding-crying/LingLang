@@ -1,0 +1,29 @@
+.language-journey { border: 0; padding: 0; margin: 0; min-width: 0; width: 100%; text-align: start; }
+.language-journey h2 { font-size: clamp(1.35rem, 4vw, 1.85rem); line-height: 1.2; font-weight: 750; margin: 1.5rem 0 .75rem; outline: none; }
+.journey-progress { display: flex; list-style: none; gap: .6rem; padding: 0; margin: 1rem 0; }
+.journey-progress li { flex: 1; font-size: .72rem; color: var(--muted); border-top: 3px solid var(--border); padding-top: .6rem; }
+.journey-progress li[aria-current] { border-color: #ed704a; color: var(--text); font-weight: 700; }
+.journey-progress span { display: inline-flex; margin-inline-end: .35rem; }
+.journey-help { color: var(--muted); font-size: .9rem; line-height: 1.5; display: block; margin: .6rem 0; }
+.language-journey label { display: block; font-size: .85rem; font-weight: 650; margin: 1rem 0 .4rem; }
+.language-journey input[type=search] { width: 100%; min-width: 0; min-height: 48px; padding: .75rem; border: 1px solid var(--border); border-radius: 12px; color: var(--text); background: var(--surface); font: inherit; }
+.journey-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; max-height: 20rem; overflow: auto; overscroll-behavior: contain; padding: .2rem; margin: .8rem -.2rem; scrollbar-gutter: stable; }
+.journey-option { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 66px; padding: .7rem; border: 1px solid var(--border); border-bottom-width: 3px; border-radius: 12px; background: var(--surface); text-align: start; color: var(--text); cursor: pointer; overflow-wrap: anywhere; }
+.journey-option b, .journey-option small { display: block; }
+.journey-option small { color: var(--muted); font-size: .72rem; }
+.journey-option[aria-pressed=true] { border-color: #ed704a; background: color-mix(in srgb, #ed704a 12%, var(--surface)); }
+.journey-option-end { display: flex; align-items: center; gap: .35rem; color: #ed704a; }
+.journey-actions { display: flex; gap: .75rem; margin: 1rem 0; }
+.journey-actions button { min-height: 48px; border-radius: 12px; padding: .7rem 1rem; font-weight: 700; cursor: pointer; }
+.journey-continue { flex: 1; background: #ed704a; color: #20140f; border-bottom: 3px solid #b7462b; }
+.journey-back { border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+.language-journey button:disabled { opacity: .45; cursor: not-allowed; }
+.language-journey :focus-visible { outline: 3px solid #ed704a; outline-offset: 2px; }
+.journey-pair { display: grid; gap: .75rem; padding: 1rem; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+.journey-pair dt { color: var(--muted); font-size: .85rem; }
+.journey-pair dd { margin: .2rem 0 0; font-size: 1.15rem; font-weight: 700; overflow-wrap: anywhere; }
+.session-languages { width: min(100%, 36rem); margin: .5rem auto; padding: .75rem; text-align: start; }
+.session-languages p { margin: .25rem 0; overflow-wrap: anywhere; }
+.session-languages-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+@media (max-width: 360px) { .journey-options { grid-template-columns: 1fr; max-height: 18rem; } }
+@media (prefers-reduced-motion: reduce) { .language-journey *, .language-journey *::before, .language-journey *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }

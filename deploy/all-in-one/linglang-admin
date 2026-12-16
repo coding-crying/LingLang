@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""LingLang Home admin CLI (run inside the container as root):
+
+  docker compose -f compose.home.yml exec linglang linglang-admin <command>
+
+  create-owner <username>      first-run fallback for the /setup page
+  create-user <username> [--owner]
+  reset-password <username>
+  list-users
+  backup                       pg_dump -Fc + secrets.json -> /data/backups/
+  restore <file.dump> [--secrets <file.secrets.json>] --yes
+                               replace ALL data with a backup (then restart);
+                               --secrets also adopts that backup's keys
+
+Passwords are prompted for (or read from stdin when not a TTY); they are
+never accepted as arguments.
+"""
+import getpass
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+DATA = Path(os.environ.get('LINGLANG_DATA_DIR', '/data'))
+
+
+def database_url():
+    if os.environ.get('DATABASE_URL'):
+        return os.environ['DATABASE_URL']
+    values = json.loads((DATA / 'secrets.json').read_text())
+    port = os.environ.get('LINGLANG_PG_PORT') or '5432'
+    return f"postgresql://postgres:{values['LINGLANG_PG_PASSWORD']}@127.0.0.1:{port}/postgres"
+
+
+def read_password(confirm):
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().rstrip('\n')
+    first = getpass.getpass('Password: ')
+    if confirm and getpass.getpass('Repeat password: ') != first:
+        sys.exit('passwords do not match')
+    return first
+
+
+def run_node(args, password):
+    env = dict(os.environ, DATABASE_URL=database_url())
+    return subprocess.run(['gosu', 'linglang', '/app/agents/node_modules/.bin/tsx', 'src/home/admin-cli.ts', *args],
+                          cwd='/app/agents', input=password, text=True, env=env).returncode
+
+
+def backup():
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    target = DATA / 'backups'
+    target.mkdir(parents=True, exist_ok=True)
+    dump = target / f'manual-{stamp}.dump'
+    subprocess.run(['pg_dump', '-Fc', '-f', str(dump), database_url()], check=True)
+    secrets_copy = target / f'manual-{stamp}.secrets.json'
+    fd = os.open(secrets_copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as out:
+        out.write((DATA / 'secrets.json').read_bytes())
+    os.chmod(dump, 0o600)
+    print(f'{dump}\n{secrets_copy}')
+    print('Copy both files off the box. The secrets file is needed to decrypt stored provider keys.')
+    return 0
+
+
+SECRET_KEYS = ('LINGLANG_VOICE_SERVICE_TOKEN', 'LINGLANG_VOICE_TICKET_SECRET', 'API_KEY_ENCRYPTION_SECRET')
+
+
+def read_backup_secrets(path):
+    try:
+        values = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        values = None
+    if not isinstance(values, dict) or any(not isinstance(values.get(k), str) or len(values[k]) < 32
+                                           for k in SECRET_KEYS):
+        sys.exit(f'not a LingLang secrets file: {path}')
+    return values
+
+
+def restore_secrets(path, restored):
+    """Adopt a backup's secrets.json, keeping THIS install's Postgres password.
+
+    The other values (API-key encryption secret, ticket secret, voice service
+    token) must match the restored data; the Postgres password belongs to the
+    cluster in this volume, so taking the old one would lock the app out.
+    """
+    current_path = DATA / 'secrets.json'
+    current = json.loads(current_path.read_text())
+    restored['LINGLANG_PG_PASSWORD'] = current['LINGLANG_PG_PASSWORD']
+    st = current_path.stat()
+    tmp = current_path.with_name('secrets.json.restore')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as out:
+        json.dump(restored, out)
+    os.chown(tmp, st.st_uid, st.st_gid)
+    os.replace(tmp, current_path)
+
+
+def restore(rest):
+    args = [a for a in rest if a != '--yes']
+    secrets_file = None
+    if '--secrets' in args:
+        i = args.index('--secrets')
+        if i + 1 >= len(args):
+            sys.exit('usage: linglang-admin restore <file.dump> [--secrets <file.secrets.json>] --yes')
+        secrets_file = args[i + 1]
+        del args[i:i + 2]
+    dump = Path(args[0]) if args else Path('')
+    if '--yes' not in rest:
+        sys.exit('restore replaces every account and all learning data; re-run with --yes')
+    if not dump.is_file():
+        sys.exit(f'no such dump: {dump}')
+    restored = read_backup_secrets(secrets_file) if secrets_file else None
+    subprocess.run(['pg_restore', '--clean', '--if-exists', '--no-owner', '--single-transaction',
+                    '-d', database_url(), str(dump)], check=True)
+    if restored:
+        restore_secrets(secrets_file, restored)
+    print('restored. Restart the container: docker compose -f compose.home.yml restart linglang')
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ('-h', '--help', 'help'):
+        print(__doc__)
+        return 0
+    command, rest = argv[0], argv[1:]
+    if command == 'backup':
+        return backup()
+    if command == 'restore':
+        return restore(rest)
+    if command == 'list-users':
+        return run_node(['list-users'], '')
+    if command in ('create-owner', 'create-user', 'reset-password'):
+        if not rest:
+            sys.exit(f'usage: linglang-admin {command} <username>')
+        return run_node([command, *rest], read_password(confirm=True) + '\n')
+    sys.exit(f'unknown command {command}; see linglang-admin --help')
+
+
+if __name__ == '__main__':
+    if os.geteuid() != 0:
+        sys.exit('run as root inside the container (docker compose exec linglang linglang-admin ...)')
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,71 @@
+# LingLang Home: the full product (dashboard, implicit SRS, Library, Word Bank,
+# Pipecat SmallWebRTC voice) plus embedded PostgreSQL 17, in one container.
+# Model servers (LLM / STT / TTS) are separate OpenAI-compatible endpoints.
+# Build:  docker compose -f compose.home.yml build
+FROM node:22-trixie-slim AS node
+
+FROM python:3.13-slim-trixie AS base
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && npm install -g pnpm@9.7.0 && npm cache clean --force \
+ && apt-get update && apt-get install -y --no-install-recommends postgresql-17 postgresql-17-pgvector gosu \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --uid 10001 linglang
+ENV PYTHONUNBUFFERED=1 PATH="/usr/lib/postgresql/17/bin:/opt/venv/bin:${PATH}"
+
+FROM base AS build
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
+ && rm -rf /var/lib/apt/lists/*
+# Pipecat without the LiveKit transport: Home is SmallWebRTC only.
+# Image size (SPEC target < 2 GB): drop packages pipecat declares but the Home
+# voice path never imports. opencv (webrtc extra) is only lazy-imported for
+# *video* frames; numba/llvmlite/resampy back the optional resampy resampler
+# (pipecat's default is soxr); sympy/mpmath are onnxruntime tooling deps that
+# inference (silero VAD) does not import. The import gate below fails the build
+# if any of that stops being true.
+RUN python -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir 'pipecat-ai[google,openai,webrtc,runner]==1.7.0' aiohttp fastapi uvicorn python-dotenv \
+ && /opt/venv/bin/pip uninstall -y opencv-python-headless numba llvmlite resampy sympy mpmath \
+ && find /opt/venv -name '__pycache__' -prune -exec rm -rf {} +
+WORKDIR /app
+# onnxruntime-node 1.21.0's postinstall 404s on its CUDA EP tarball (2026-11);
+# Home never loads it (LiveKit/silero path), so skip the GPU download.
+ENV ONNXRUNTIME_NODE_INSTALL_CUDA=skip
+COPY . .
+# Only the LingLang app workspace and its dependencies, not the vendored
+# LiveKit SDK monorepo (plugins/*, examples). Then drop native binaries this
+# linux/amd64 glibc image can never load (onnxruntime-node ships darwin/win32/
+# arm64 builds; musl variants of sharp/canvas/rollup are optional Alpine deps).
+RUN pnpm install --frozen-lockfile --filter ./agents \
+ && npm --prefix agents/src/dashboard/frontend ci --legacy-peer-deps \
+ && pnpm --dir agents dashboard:build \
+ && rm -rf agents/src/dashboard/frontend/node_modules /root/.cache /root/.npm /root/.local/share/pnpm/store \
+ && ort=$(echo node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v3) \
+ && find "$ort" -mindepth 1 -maxdepth 1 ! -name linux -exec rm -rf {} + \
+ && find "$ort/linux" -mindepth 1 -maxdepth 1 ! -name x64 -exec rm -rf {} + \
+ && rm -rf node_modules/.pnpm/*musl* \
+ && node deploy/home/prune-node-modules.mjs /app
+# Import gate for the trimmed venv: every module the voice bot loads, plus
+# silero VAD inference on a silent frame (onnxruntime without sympy).
+RUN cd /app/voice-py && /opt/venv/bin/python /app/deploy/home/voice-import-gate.py \
+ && find /opt/venv /app/voice-py -name '__pycache__' -prune -exec rm -rf {} +
+
+FROM base
+COPY --from=build /opt/venv /opt/venv
+COPY --from=build /app /app
+WORKDIR /app
+RUN install -m 0755 deploy/all-in-one/linglang-admin /usr/local/bin/linglang-admin
+ENV LINGLANG_VOICE_ENABLED=1 \
+    LINGLANG_PROVIDER_POLICY=deployment \
+    SERVICE_MODE=cloud \
+    LINGLANG_SIGNUP=invite \
+    LINGLANG_MIN_PASSWORD_LENGTH=8 \
+    LINGLANG_TELEMETRY=off \
+    LINGLANG_RETENTION_NOTICE=off \
+    LINGLANG_HOME=1
+VOLUME ["/data"]
+HEALTHCHECK --interval=15s --timeout=3s --start-period=120s \
+ CMD python -c "import os; from urllib.request import urlopen; urlopen('http://127.0.0.1:%s/login' % (os.environ.get('LINGLANG_PORT') or '3000'), timeout=2); urlopen('http://127.0.0.1:%s/client/' % (os.environ.get('LINGLANG_VOICE_PORT') or '7860'), timeout=2)"
+CMD ["python", "/app/deploy/all-in-one/runtime.py"]

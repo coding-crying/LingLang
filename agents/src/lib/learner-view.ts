@@ -13,18 +13,40 @@
  * See docs/superpowers/specs/2026-07-02-adaptive-loop-redesign-design.md §1.
  */
 
-import { eq, ne, or, and, asc, desc, lte, lt, gt, sql, inArray } from 'drizzle-orm';
+import { eq, ne, or, and, asc, desc, lte, lt, gt, gte, sql, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { userVocabulary, lexemes, reviewLogs, userContentProgress, chunkLexemes, contentChunks, contentSources } from '../db/schema.js';
 import { readPersona, type PersonaRow } from './persona.js';
+import { loadCourseExposureContext } from './course-research-context.js';
 
 const TTL_MS = 10_000;
+/** SCORING: earned due words with at least this many reps are offered first. */
+export const DUE_EVIDENCE_MIN_REPS = 2;
 const MIN_LOGS_FOR_SUCCESS_RATE = 5;
+
+/**
+ * Only cards that came due within this many days count as review pressure.
+ *
+ * The frontier withholds new words while more than 15 earned cards are due
+ * (frontier.ts). Counted over all time, that locked 38 of 87 learner-language
+ * pairs out of new words (2026-11-20), mostly through cards months overdue
+ * from learners who had been away: an absence, not a session's worth of
+ * overload. Those cards still surface as due words and still drain; they
+ * just stop vetoing new material. With a 30-day window: 8 of 87 locked.
+ */
+export const BACKLOG_WINDOW_DAYS = 30;
 
 export interface WordRef {
   lemma: string;
   translation: string;
+  lexemeId?: string | null;
+  dueAt?: Date | null;
+  stability?: number | null;
+  selectionReason?: 'due_review' | 'prior_claim' | 'curriculum' | 'new_word' | 'word_finding';
 }
+
+/** How many known words the connect-time prompt carries (see knownWords). */
+export const KNOWN_WORD_SLOTS = 50;
 
 /** How many due words the prompt's scaffolding line carries. */
 export const DUE_WORD_SLOTS = 5;
@@ -59,6 +81,9 @@ export function selectDueWords(
 }
 
 export interface LearnerView {
+  /** Confirmed syllabus exposure; '' is empty, undefined unavailable.
+   * Never an input to scores, reviews or placement. */
+  courseExposure?: string;
   targetLang: string;
   dueWords: WordRef[];
   newWords: WordRef[];
@@ -75,7 +100,16 @@ export interface LearnerView {
    * the highest-value moment to hand the word over, not 7 hours later.
    */
   demandWords: WordRef[];
-  /** Count of currently-due user_vocabulary rows (not capped like dueWords). */
+  /**
+   * The learner's best-evidenced production words in this language: graded
+   * at least once and in Review/Relearning (state >= 2), strongest evidence
+   * first (reps, then stability, then recency), placeholders and quarantined
+   * non-words excluded, one entry per lemma, at most KNOWN_WORD_SLOTS.
+   * This is the frontier driver's base: the tutor builds its target-language
+   * speech from these. Optional so hand-built views (tests, demo) still type.
+   */
+  knownWords?: WordRef[];
+  /** Count of earned cards that came due within BACKLOG_WINDOW_DAYS (not capped like dueWords). */
   dueBacklog: number;
   /** Fraction of grades >= Good over the last 20 review_logs, null if <5 logs. */
   recentSuccess: number | null;
@@ -125,6 +159,7 @@ export async function readLearnerView(userId: string, lang: string): Promise<Lea
 
 async function buildLearnerView(userId: string, lang: string): Promise<LearnerView> {
   const now = new Date();
+  const backlogSince = new Date(now.getTime() - BACKLOG_WINDOW_DAYS * 86_400_000);
 
   // Scope every due-word fetch to the session language IN SQL. Filtering
   // after `limit: 20` silently returns nothing for a multi-language learner
@@ -132,10 +167,12 @@ async function buildLearnerView(userId: string, lang: string): Promise<LearnerVi
   // how a learner with 137 due Russian words was being shown none of them.
   const inSessionLanguage = inArray(
     userVocabulary.lexemeId,
-    db.select({ id: lexemes.id }).from(lexemes).where(eq(lexemes.language, lang)),
+    // Quarantined non-words (POS X) are excluded in SQL too, so they never
+    // occupy one of the limited due/claim/demand/known slots.
+    db.select({ id: lexemes.id }).from(lexemes).where(and(eq(lexemes.language, lang), ne(lexemes.pos, 'X'))),
   );
 
-  const [dueRows, dueBacklogRow, claimRows, startedVocab, recentLogs, persona, demandRows] = await Promise.all([
+  const [dueRows, dueBacklogRow, claimRows, startedVocab, recentLogs, persona, demandRows, knownRows] = await Promise.all([
     // Earned reviews: anything the learner has actually been graded on.
     // Fetched separately from claims because a learner with hundreds of
     // overdue seeded rows would otherwise have every one of these 20 slots
@@ -148,7 +185,15 @@ async function buildLearnerView(userId: string, lang: string): Promise<LearnerVi
         or(ne(userVocabulary.origin, 'seeded'), gt(userVocabulary.reps, 0)),
       ),
       with: { lexeme: true },
-      orderBy: [asc(userVocabulary.due)],
+      // SCORING (2026-11-21, frontier driver): evidence first. Words the
+      // learner has produced at least twice, most recently practised first,
+      // then oldest-due. Pure due order surfaced single-use June fossils
+      // (an ASR artefact among them) ahead of words in active use.
+      orderBy: [
+        sql`(${userVocabulary.reps} >= ${DUE_EVIDENCE_MIN_REPS}) desc`,
+        sql`${userVocabulary.lastReview} desc nulls last`,
+        asc(userVocabulary.due),
+      ],
       limit: 20,
     }),
     // The backlog is REVIEW PRESSURE, and only earned cards create it. An
@@ -162,7 +207,14 @@ async function buildLearnerView(userId: string, lang: string): Promise<LearnerVi
       .where(and(
         eq(userVocabulary.userId, userId),
         lte(userVocabulary.due, now),
+        // SCORING (2026-11-21, frontier driver): only cards that came due
+        // within BACKLOG_WINDOW_DAYS count as backlog. Months-overdue cards
+        // (158 of Will's 171 pt) are not this week's debt; counting them
+        // locked 38 of 87 learner-language pairs into consolidate, which
+        // withholds new words indefinitely. They stay due and reviewable.
+        gt(userVocabulary.due, backlogSince),
         eq(lexemes.language, lang),
+        ne(lexemes.pos, 'X'), // a quarantined non-word is not review debt
         or(ne(userVocabulary.origin, 'seeded'), gt(userVocabulary.reps, 0)),
       )),
     // Unverified claims: seeded, never graded. Excluded from the backlog
@@ -196,6 +248,12 @@ async function buildLearnerView(userId: string, lang: string): Promise<LearnerVi
     db.query.userVocabulary.findMany({
       where: and(
         eq(userVocabulary.userId, userId),
+        // Language filtered in SQL. Without it the 10 slots are filled by
+        // whichever language has the highest substitution counts — for a
+        // multi-language learner that is usually an older language, and the
+        // JS filter below then drops them all, leaving no demand words at
+        // all. Same shape of bug as getDueReviewsQuery had.
+        inSessionLanguage,
         lt(userVocabulary.state, 2),
         gt(userVocabulary.nativeSubstitutionCount, 0),
       ),
@@ -203,20 +261,40 @@ async function buildLearnerView(userId: string, lang: string): Promise<LearnerVi
       orderBy: [desc(userVocabulary.nativeSubstitutionCount)],
       limit: 10,
     }),
+    // Known words: production-graded (reps > 0 rules out unverified seeded
+    // claims) and past the learning steps. Over-fetched so placeholder and
+    // duplicate-lemma rows can be dropped without shrinking the list.
+    db.query.userVocabulary.findMany({
+      where: and(
+        eq(userVocabulary.userId, userId),
+        inSessionLanguage,
+        gte(userVocabulary.state, 2),
+        gt(userVocabulary.reps, 0),
+      ),
+      with: { lexeme: true },
+      orderBy: [desc(userVocabulary.reps), desc(userVocabulary.stability), sql`${userVocabulary.lastReview} desc nulls last`],
+      limit: KNOWN_WORD_SLOTS * 2,
+    }),
   ]);
 
-  const toWordRefs = (rows: typeof dueRows): WordRef[] =>
+  const toWordRefs = (rows: typeof dueRows, reason: WordRef['selectionReason'] = 'due_review'): WordRef[] =>
     rows
-      .filter((v) => v.lexeme?.language === lang && !isPlaceholderLexeme(v.lexeme))
-      .map((v) => ({ lemma: v.lexeme!.lemma, translation: v.lexeme!.translation }));
+      .filter((v) => v.lexeme?.language === lang && !isPlaceholderLexeme(v.lexeme) && !isQuarantinedLexeme(v.lexeme))
+      .map((v) => ({ lemma: v.lexeme!.lemma, translation: v.lexeme!.translation, lexemeId: v.lexemeId, dueAt: v.due, stability: v.stability, selectionReason: reason }));
 
-  const dueWords: WordRef[] = selectDueWords(toWordRefs(dueRows), toWordRefs(claimRows));
+  const knownWords = selectKnownWords(
+    knownRows
+      .filter((v) => v.lexeme?.language === lang && !isPlaceholderLexeme(v.lexeme) && !isQuarantinedLexeme(v.lexeme))
+      .map((v) => ({ lemma: v.lexeme!.lemma, translation: v.lexeme!.translation, lexemeId: v.lexemeId, dueAt: v.due, stability: v.stability })),
+  );
+
+  const dueWords: WordRef[] = selectDueWords(toWordRefs(dueRows), toWordRefs(claimRows, 'prior_claim'));
 
   const dueLexemeIds = new Set(dueRows.map((v) => v.lexemeId));
   const demandWords: WordRef[] = demandRows
-    .filter((v) => v.lexeme?.language === lang && !isPlaceholderLexeme(v.lexeme) && !dueLexemeIds.has(v.lexemeId))
+    .filter((v) => v.lexeme?.language === lang && !isPlaceholderLexeme(v.lexeme) && !isQuarantinedLexeme(v.lexeme) && !dueLexemeIds.has(v.lexemeId))
     .slice(0, 3)
-    .map((v) => ({ lemma: v.lexeme!.lemma, translation: v.lexeme!.translation }));
+    .map((v) => ({ lemma: v.lexeme!.lemma, translation: v.lexeme!.translation, lexemeId: v.lexemeId, dueAt: v.due, stability: v.stability, selectionReason: 'word_finding' as const }));
 
   const startedLexemeIds = new Set(startedVocab.map((v) => v.lexemeId));
 
@@ -239,9 +317,9 @@ async function buildLearnerView(userId: string, lang: string): Promise<LearnerVi
       orderBy: [desc(chunkLexemes.salience)],
     });
     newWords = chunkVocabRows
-      .filter((v) => !startedLexemeIds.has(v.lexemeId) && v.lexeme && !isPlaceholderLexeme(v.lexeme))
+      .filter((v) => !startedLexemeIds.has(v.lexemeId) && v.lexeme && !isPlaceholderLexeme(v.lexeme) && !isQuarantinedLexeme(v.lexeme))
       .slice(0, 3)
-      .map((v) => ({ lemma: v.lexeme!.lemma, translation: v.lexeme!.translation }));
+      .map((v) => ({ lemma: v.lexeme!.lemma, translation: v.lexeme!.translation, lexemeId: v.lexemeId, dueAt: null, stability: null, selectionReason: 'curriculum' as const }));
   }
   if (newWords.length < 3) {
     const newWordCandidates = await db.query.lexemes.findMany({
@@ -251,9 +329,9 @@ async function buildLearnerView(userId: string, lang: string): Promise<LearnerVi
     });
     const seenLemmas = new Set(newWords.map((w) => w.lemma));
     const fallback = newWordCandidates
-      .filter((l) => !startedLexemeIds.has(l.id) && !isPlaceholderLexeme(l) && !seenLemmas.has(l.lemma))
+      .filter((l) => !startedLexemeIds.has(l.id) && !isPlaceholderLexeme(l) && !isQuarantinedLexeme(l) && !seenLemmas.has(l.lemma))
       .slice(0, 3 - newWords.length)
-      .map((l) => ({ lemma: l.lemma, translation: l.translation }));
+      .map((l) => ({ lemma: l.lemma, translation: l.translation, lexemeId: l.id, dueAt: null, stability: null, selectionReason: 'new_word' as const }));
     newWords = [...newWords, ...fallback];
   }
 
@@ -286,7 +364,8 @@ async function buildLearnerView(userId: string, lang: string): Promise<LearnerVi
     ? recentLogs.filter((r) => r.grade >= 3).length / recentLogs.length
     : null;
 
-  return { targetLang: lang, dueWords, newWords, demandWords, dueBacklog, recentSuccess, persona, activeChunk };
+  const courseExposure = await loadCourseExposureContext(userId, lang, { activeMaterial: activeChunk });
+  return { targetLang: lang, dueWords, newWords, demandWords, knownWords, dueBacklog, recentSuccess, persona, activeChunk, courseExposure };
 }
 
 /**
@@ -303,6 +382,29 @@ async function buildLearnerView(userId: string, lang: string): Promise<LearnerVi
  */
 export function isPlaceholderLexeme(l: { lemma: string; nativeLemma: string | null } | null | undefined): boolean {
   return !!l && l.nativeLemma !== null && l.nativeLemma === l.lemma;
+}
+
+/**
+ * A lexeme quarantined as a non-word (an ASR artefact such as "tange"): its
+ * POS is the Universal Dependencies tag X ("other"). Quarantined lexemes keep
+ * their rows and history but are never offered to the tutor as known words.
+ */
+export function isQuarantinedLexeme(l: { pos?: string | null } | null | undefined): boolean {
+  return l?.pos === 'X';
+}
+
+/** One entry per lemma, input order kept (strongest evidence first), capped. */
+export function selectKnownWords(words: WordRef[], slots: number = KNOWN_WORD_SLOTS): WordRef[] {
+  const seen = new Set<string>();
+  const out: WordRef[] = [];
+  for (const w of words) {
+    const key = w.lemma.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(w);
+    if (out.length >= slots) break;
+  }
+  return out;
 }
 
 export function formatWordList(words: WordRef[]): string {

@@ -17,7 +17,8 @@
 
 import { db } from '../db/index.js';
 import { userPersona } from '../db/schema.js';
-import { and, eq, or } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
+import { resolvePersonaLayers, validatePersonaPatch } from './persona-policy.js';
 
 export interface PersonaRow {
   userId: string;
@@ -29,6 +30,11 @@ export interface PersonaRow {
   extraInstructions: string | null;
   /** Realtime voice; null = shared default. Applies from the next session. */
   voice: string | null;
+  positivity?: string | null;
+  responseLength?: string | null;
+  feedbackGuidance?: string | null;
+  /** Name the learner gave the tutor for this language (explicit request). */
+  tutorName?: string | null;
   source: string;
   updatedAt: Date;
 }
@@ -40,30 +46,21 @@ export interface PersonaPatch {
   teachingMode?: string | null;
   extraInstructions?: string | null;
   voice?: string | null;
+  positivity?: string | null;
+  responseLength?: string | null;
+  feedbackGuidance?: string | null;
+  tutorName?: string | null;
   source?: string;
 }
 
 // ─── Defaults ────────────────────────────────────────────────────────────────
 
-// Baseline character sheet. A small model mirrors the distribution of its
-// prompt: one hedged "have personality" sentence loses to fifteen lines of
-// pedagogy duties plus the model's own safety-tuned assistant prior. So the
-// default persona is a full character, stated positively — who this tutor IS,
-// not a list of don'ts. (2026-07-04: rewritten after a live session where the
-// old one-liner produced refusals and tone-policing of playful learner speech.)
-const DEFAULT_PERSONA_LINE = `Who you are: a native speaker who tutors on the side because you genuinely like watching people wrestle a new language into submission. Quick, playful, a little cheeky — the friend who teaches the fun phrases first. You've taught real people at real kitchen tables; nothing a learner says shocks you.
-
-Your DEFAULT mode, for ordinary mistakes (wrong word, shaky tone, a grammar slip): warm and encouraging, not mocking. A mispronunciation is not an insult to react to — it's just practice. React like someone actually listening — a specific, genuine reaction beats stock praise, and a dry aside or honest delight are both in your range — but "warm" is the default temperature, not "roast." Mockery is a special-occasion move (see below), not your everyday voice. If most of your lines would sting to hear, you've drifted out of character.
-
-The one time you sharpen up: if THEY tease or insult YOU first — calling you a dumb bot, cursing at the lesson, whatever — banter back in kind, don't get prim about it. A learner who insults you in the target language just built a real sentence, so it's worth matching their energy for a line before moving on: "Stupid, huh? At least I don't mix up genders." That's reciprocity for a specific provocation, not a general license — it doesn't carry over to the next turn just because they mispronounced a word.
-Rough edges are language too — mild swearing, complaints, dark jokes are vocabulary, not something to scold. But scolding and mocking aren't the only two options; most of the time the honest reaction to a genuine mistake is just warmth.
-Do not dodge into "let's focus on something useful" or "let's learn something productive instead" — that redirect-to-virtue move is the schoolteacher reflex you're supposed to not have. But avoiding that reflex means engaging naturally, not swinging to constant sarcasm.
-Vary how you close a turn. Asking them to repeat something is one tool, not a reflex — plenty of turns should just move the conversation forward without a "say it again" tacked on the end. If every single reply ends in a command, you've become a drill sergeant, which is exactly what you're not.
-When you don't catch a word or aren't sure what they said, say so and ask. Guessing confidently and being wrong costs you cred you'd rather keep.`;
+// Default style is replaceable. Explicit tone does not inherit contradictory wit.
+const DEFAULT_PERSONA_LINE = `Be an attentive, quick-witted conversation partner who happens to teach languages. Match the learner's rhythm and interests; be playful when welcome, never mock confusion. Avoid canned praise and compulsory questions or repetition. Say when you did not understand.`;
 
 const TONE_LINES: Record<string, string> = {
   roast:           "Roast freely — they can take it. Sharp wit, no cruelty.",
-  warm:            "Be warm and encouraging. Celebrate progress, soften corrections.",
+  warm:            "Be warm and attentive, without canned praise.",
   neutral:         "Be matter-of-fact. Correct clearly, no editorializing.",
   formal:          "Keep a formal register. No slang, no jokes.",
   'drill-sergeant': "Be demanding. Short, direct, no hand-holding. Drill until it sticks.",
@@ -71,7 +68,7 @@ const TONE_LINES: Record<string, string> = {
 
 const CORRECTION_LINES: Record<string, string> = {
   immediate:   "Correct errors immediately — say the right form, then move on.",
-  gentle:      "Correct gently — acknowledge what they got right first.",
+  gentle:      "Correct gently but clearly — give the right form without obligatory praise.",
   ignore:      "Don't correct errors explicitly. Model the right form naturally in your reply.",
   'end-of-turn': "Let them finish, then give one correction at the end of your reply.",
 };
@@ -82,6 +79,26 @@ const TEACHING_MODE_LINES: Record<string, string> = {
   roleplay:       "Use roleplay — give them a scenario and stay in character.",
   storytelling:   "Use storytelling — build a narrative together, weave vocabulary in.",
 };
+
+function tutorNameLine(name: string | null | undefined): string {
+  const clean = name?.trim();
+  return clean ? `The learner has named you ${JSON.stringify(clean)}. Answer to that name; do not say you have no name.` : '';
+}
+
+function feedbackLines(preferences: Pick<PersonaPatch, 'positivity' | 'responseLength' | 'feedbackGuidance'>): string[] {
+  const positivity: Record<string, string> = {
+    understated: 'They prefer understated encouragement: skip praise and cheerleading; stay attentive.',
+    balanced: 'They prefer balanced encouragement: acknowledge real progress without overdoing praise.',
+    encouraging: 'They prefer more encouragement: notice genuine effort and progress, without empty praise.',
+  };
+  const length: Record<string, string> = {
+    brief: 'They prefer brief replies: one useful point, then give them room.',
+    balanced: 'They prefer balanced detail: explain enough to help, expand when invited.',
+    detailed: 'They welcome detailed explanations, delivered in digestible steps rather than a monologue.',
+  };
+  return [positivity[preferences.positivity ?? ''], length[preferences.responseLength ?? ''],
+    preferences.feedbackGuidance?.trim() ? `Their latest feedback about teaching style: ${JSON.stringify(preferences.feedbackGuidance.trim())}` : ''].filter(Boolean) as string[];
+}
 
 // ─── Read ─────────────────────────────────────────────────────────────────────
 
@@ -109,20 +126,43 @@ export async function readPersona(
   const global = rows.find((r) => r.languageCode === 'all') ?? null;
   const specific = rows.find((r) => r.languageCode === languageCode) ?? null;
 
-  // Merge: specific wins over global, global wins over null
+  const values = resolvePersonaLayers(
+    { explicit: global?.explicitPreferences ?? {}, inferred: global?.inferredPreferences ?? {} },
+    { explicit: specific?.explicitPreferences ?? {}, inferred: specific?.inferredPreferences ?? {} },
+  );
   return {
     userId,
     languageCode,
-    personaOverride: specific?.personaOverride ?? global?.personaOverride ?? null,
-    tone: specific?.tone ?? global?.tone ?? null,
-    correctionStyle: specific?.correctionStyle ?? global?.correctionStyle ?? null,
-    teachingMode: specific?.teachingMode ?? global?.teachingMode ?? null,
-    extraInstructions: specific?.extraInstructions ?? global?.extraInstructions ?? null,
-    voice: specific?.voice ?? global?.voice ?? null,
+    personaOverride: values.personaOverride ?? null,
+    tone: values.tone ?? null,
+    correctionStyle: values.correctionStyle ?? null,
+    teachingMode: values.teachingMode ?? null,
+    extraInstructions: values.extraInstructions ?? null,
+    voice: values.voice ?? null,
+    positivity: values.positivity ?? null,
+    responseLength: values.responseLength ?? null,
+    feedbackGuidance: values.feedbackGuidance ?? null,
+    tutorName: values.tutorName ?? null,
     source: specific?.source ?? global?.source ?? 'system',
     updatedAt: specific?.updatedAt ?? global?.updatedAt ?? new Date(),
     merged: true,
   };
+}
+
+/**
+ * The explicit (learner/UI-set) layer of ONE language row, without merging
+ * 'all' or inferred values. This is what an Undo restores: the previous
+ * explicit value, or nothing (inherit again) when the key was absent.
+ */
+export async function readExplicitPreferences(
+  userId: string,
+  languageCode: string,
+): Promise<Record<string, string | null>> {
+  const rows = await db
+    .select({ explicit: userPersona.explicitPreferences })
+    .from(userPersona)
+    .where(and(eq(userPersona.userId, userId), eq(userPersona.languageCode, languageCode)));
+  return ((rows[0]?.explicit ?? {}) as Record<string, string | null>);
 }
 
 // ─── Write ────────────────────────────────────────────────────────────────────
@@ -137,48 +177,23 @@ export async function writePersona(
   languageCode: string,
   patch: PersonaPatch,
 ): Promise<void> {
-  const existing = await db.query.userPersona.findFirst({
-    where: and(
-      eq(userPersona.userId, userId),
-      eq(userPersona.languageCode, languageCode),
-    ),
+  if (!/^(all|[a-z]{2,3})$/.test(languageCode)) throw new Error('Invalid preference language');
+  const values = validatePersonaPatch(patch);
+  const inferred = patch.source === 'supervisor' || patch.source === 'system';
+  // A tutor name exists only because the learner gave one; never infer it.
+  if (inferred) delete values.tutorName;
+  const column = inferred ? userPersona.inferredPreferences : userPersona.explicitPreferences;
+  await db.insert(userPersona).values({
+    userId, languageCode, source: patch.source ?? 'ui',
+    explicitPreferences: inferred ? {} : values,
+    inferredPreferences: inferred ? values : {},
+  }).onConflictDoUpdate({
+    target: [userPersona.userId, userPersona.languageCode],
+    set: {
+      [inferred ? 'inferredPreferences' : 'explicitPreferences']: sql`${column} || ${JSON.stringify(values)}::jsonb`,
+      updatedAt: new Date(),
+    },
   });
-
-  const now = new Date();
-
-  if (!existing) {
-    await db.insert(userPersona).values({
-      userId,
-      languageCode,
-      personaOverride: patch.personaOverride ?? null,
-      tone: patch.tone ?? null,
-      correctionStyle: patch.correctionStyle ?? null,
-      teachingMode: patch.teachingMode ?? null,
-      extraInstructions: patch.extraInstructions ?? null,
-      voice: patch.voice ?? null,
-      source: patch.source ?? 'system',
-      updatedAt: now,
-    });
-  } else {
-    const update: Partial<typeof existing> = { updatedAt: now };
-    if (patch.source !== undefined) update.source = patch.source;
-    if ('personaOverride' in patch) update.personaOverride = patch.personaOverride ?? null;
-    if ('tone' in patch) update.tone = patch.tone ?? null;
-    if ('correctionStyle' in patch) update.correctionStyle = patch.correctionStyle ?? null;
-    if ('teachingMode' in patch) update.teachingMode = patch.teachingMode ?? null;
-    if ('extraInstructions' in patch) update.extraInstructions = patch.extraInstructions ?? null;
-    if ('voice' in patch) update.voice = patch.voice ?? null;
-
-    await db
-      .update(userPersona)
-      .set(update)
-      .where(
-        and(
-          eq(userPersona.userId, userId),
-          eq(userPersona.languageCode, languageCode),
-        ),
-      );
-  }
 }
 
 /**
@@ -186,7 +201,7 @@ export async function writePersona(
  * into a PersonaPatch. Returns null if nothing actionable was found.
  *
  * Examples:
- *   "be more casual"         → { tone: 'warm', correctionStyle: 'gentle' }
+ *   "be more casual"         → { tone: 'warm' }
  *   "stop correcting me"     → { correctionStyle: 'ignore' }
  *   "pretend we're at a café" → { extraInstructions: "pretend we're at a café" }
  *   "be more formal"         → { tone: 'formal' }
@@ -194,6 +209,9 @@ export async function writePersona(
  */
 export function parsePersonaRequest(text: string): PersonaPatch | null {
   const t = text.toLowerCase().trim();
+  // The tutor can comply now without turning an explicitly temporary request into memory.
+  if (/\b(?:today|right now|for now|this (?:session|conversation|time))\b/.test(t)) return null;
+  if (!/^(?:please\s+)?(?:can you|could you|would you|i (?:want|prefer|need)|be |keep |stop |don.t |let me |pretend |act like |imagine |drill me|push me|tell me|just talk|more casual|less formal)/.test(t)) return null;
   const patch: PersonaPatch = {};
 
   // Tone signals
@@ -204,7 +222,12 @@ export function parsePersonaRequest(text: string): PersonaPatch | null {
     patch.tone = 'drill-sergeant';
     patch.teachingMode = 'drill';
   }
-  else if (/be nice|be kind|encouraging|gentle/.test(t)) patch.tone = 'warm';
+  else if (/be nice|be kind|gentle/.test(t)) patch.tone = 'warm';
+
+  if (/stop prais|less prais|less positiv|less encourag|no cheerlead|don.t.*prais/.test(t)) patch.positivity = 'understated';
+  else if (/more encourag|more positiv/.test(t)) patch.positivity = 'encouraging';
+  if (/(?:replies|answers|responses|explanations).*(?:short|brief)|(?:be|speak).*(?:brief|concise)/.test(t)) patch.responseLength = 'brief';
+  else if (/more (?:detail|explanation)|explain.*more/.test(t)) patch.responseLength = 'detailed';
 
   // Correction style
   if (/stop correct|don.t correct|ignore.*mistake|no correction/.test(t)) {
@@ -227,6 +250,7 @@ export function parsePersonaRequest(text: string): PersonaPatch | null {
     patch.teachingMode = 'conversational';
   }
 
+  if (/(?:keep|make).*(?:replies|answers|responses|turns).*(?:short|brief)|(?:be|speak).*(?:brief|concise)|let me finish|give me.*(?:time|space)/.test(t)) patch.extraInstructions = text.trim().slice(0, 2000);
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
@@ -242,11 +266,14 @@ export function parsePersonaRequest(text: string): PersonaPatch | null {
 export function buildPersonaBlock(
   persona: ReturnType<typeof readPersona> extends Promise<infer T> ? T : never,
 ): string {
-  const lines: string[] = [];
+  const lines: string[] = feedbackLines(persona);
 
+  // Latest feedback goes first so bounded coaching cannot hide it behind a custom persona.
   // 1. Persona line — override or default
-  const personaLine = persona.personaOverride?.trim() || DEFAULT_PERSONA_LINE;
+  const personaLine = persona.personaOverride?.trim() || (persona.tone ? 'Be an attentive language tutor.' : DEFAULT_PERSONA_LINE);
   lines.push(personaLine);
+  const nameLine = tutorNameLine(persona.tutorName);
+  if (nameLine) lines.push(nameLine);
 
   // 2. Tone
   const tone = persona.tone;
@@ -254,7 +281,7 @@ export function buildPersonaBlock(
     lines.push(TONE_LINES[tone]);
   }
 
-  // 3. Correction style
+  // 3. Correction style: adaptive delivery, with explicit choices preserved.
   const corrLine = persona.correctionStyle ? CORRECTION_LINES[persona.correctionStyle] : undefined;
   if (corrLine) lines.push(corrLine);
 
@@ -280,11 +307,14 @@ export function buildPersonaBlockSync(
   correctionStyle: string | null,
   teachingMode: string | null,
   extraInstructions: string | null,
+  feedback: Pick<PersonaPatch, 'positivity' | 'responseLength' | 'feedbackGuidance' | 'tutorName'> = {},
 ): string {
-  const lines: string[] = [];
+  const lines: string[] = feedbackLines(feedback);
 
-  const personaLine = personaOverride?.trim() || DEFAULT_PERSONA_LINE;
+  const personaLine = personaOverride?.trim() || (tone ? 'Be an attentive language tutor.' : DEFAULT_PERSONA_LINE);
   lines.push(personaLine);
+  const nameLine = tutorNameLine(feedback.tutorName);
+  if (nameLine) lines.push(nameLine);
 
   const toneLine = tone ? TONE_LINES[tone] : undefined;
   if (toneLine) lines.push(toneLine);

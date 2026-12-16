@@ -1,0 +1,78 @@
+/* SPDX-License-Identifier: Apache-2.0
+ *
+ * Motion system. Tokens live in design-tokens.css (--dur-*, --ease-*).
+ * This file holds the shared keyframes, view-transition tuning and the one
+ * reduced-motion rule that switches all of it off.
+ */
+
+@keyframes llRise {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+}
+@keyframes llFadeIn {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes llPop {
+  from {
+    opacity: 0;
+    scale: 0.86;
+  }
+}
+
+/* Changing tab: the incoming screen settles in. Plain CSS on purpose, so the
+ * tab state itself changes synchronously (a view transition would apply it a
+ * frame late). Library and Profile mount on entry; Voice stays mounted and is
+ * re-shown, which restarts its animation too. */
+.library-tab,
+.profile-tab {
+  animation: llTabIn var(--dur-base) var(--ease-out) both;
+}
+.voice-tab {
+  animation: llFadeIn var(--dur-base) ease both;
+}
+@keyframes llTabIn {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+}
+
+/* View transitions: shared elements travel on the spring; everything else
+ * cross-fades quickly so navigation never feels slower than before. */
+/* A transition must never swallow a tap: clicks go to the page underneath. */
+::view-transition {
+  pointer-events: none;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--dur-base);
+  animation-timing-function: var(--ease-out);
+}
+::view-transition-group(ll-talk-key),
+::view-transition-group(ll-console),
+::view-transition-group(ll-wave) {
+  animation-duration: var(--dur-slow);
+  animation-timing-function: var(--ease-spring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}

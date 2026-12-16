@@ -1,0 +1,285 @@
+.tutor-feedback {
+  border: 1px solid var(--border, #dedad5);
+  border-radius: 20px;
+  padding: clamp(16px, 3vw, 24px);
+  background: var(--surface, #fff);
+  color: var(--text, #292725);
+  min-width: 0;
+}
+.tutor-feedback header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.tutor-feedback h2 {
+  font-size: 1.13rem;
+  font-weight: 700;
+  margin: 0;
+}
+.tutor-feedback header p,
+.tutor-feedback-intro,
+.tutor-feedback-help {
+  color: var(--muted, #6b6863);
+  font-size: 0.87rem;
+  line-height: 1.5;
+}
+.tutor-feedback-icon {
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent, #d96a38) 14%, transparent);
+  color: var(--accent, #d96a38);
+  width: 46px;
+  height: 46px;
+  flex-shrink: 0;
+}
+.tutor-tuning {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 18px 0;
+}
+.tutor-tuning > div {
+  border: 1px solid var(--border, #dedad5);
+  border-radius: 12px;
+  padding: 12px;
+  min-width: 0;
+}
+.tutor-tuning dt {
+  font-size: 0.75rem;
+  color: var(--muted, #6b6863);
+  margin-bottom: 6px;
+}
+.tutor-tuning dd {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+.tutor-tuning dd span {
+  font-size: 0.72rem;
+  color: var(--muted, #6b6863);
+}
+.tutor-feedback-note {
+  font-size: 0.87rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  margin-bottom: 16px;
+}
+.tutor-usefulness {
+  display: grid;
+  gap: 5px;
+  border-left: 3px solid var(--accent, #d96a38);
+  padding: 4px 12px;
+  margin: 18px 0;
+  font-size: 0.87rem;
+}
+.tutor-usefulness small {
+  color: var(--muted, #6b6863);
+  font-size: 0.76rem;
+}
+.tutor-feedback button,
+.voice-feedback-button,
+.tutor-feedback-close {
+  min-height: 44px;
+  border-radius: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--border, #dedad5);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.tutor-feedback-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--accent, #d96a38);
+  color: var(--accent-foreground, #fff);
+  font-weight: 650;
+}
+.tutor-feedback button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.tutor-feedback button:focus-visible,
+.voice-feedback-button:focus-visible,
+.tutor-feedback-close:focus-visible,
+.tutor-feedback textarea:focus-visible {
+  outline: 3px solid var(--accent, #d96a38);
+  outline-offset: 3px;
+}
+.tutor-feedback form {
+  border-top: 1px solid var(--border, #dedad5);
+  padding-top: 18px;
+  margin-top: 18px;
+}
+.tutor-feedback fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.tutor-feedback legend {
+  font-weight: 650;
+  font-size: 0.9rem;
+  margin-bottom: 9px;
+}
+.tutor-feedback-question {
+  margin: 18px 0 !important;
+}
+.tutor-feedback-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.tutor-feedback-options label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  border: 1px solid var(--border, #dedad5);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.tutor-feedback-options label:has(input:checked),
+.tutor-feedback-ratings label:has(input:checked) {
+  border-color: var(--accent, #d96a38);
+  background: color-mix(in srgb, var(--accent, #d96a38) 12%, transparent);
+}
+.tutor-feedback input {
+  accent-color: var(--accent, #d96a38);
+}
+.tutor-feedback label:has(input:focus-visible) {
+  outline: 3px solid var(--accent, #d96a38);
+  outline-offset: 2px;
+}
+.tutor-feedback-ratings {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+.tutor-feedback-ratings label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-height: 72px;
+  border: 1px solid var(--border, #dedad5);
+  padding: 8px 3px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.tutor-feedback-ratings small {
+  font-size: 0.66rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.tutor-feedback-ratings input {
+  width: 14px;
+  height: 14px;
+}
+.tutor-feedback-text {
+  display: grid;
+  gap: 8px;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+.tutor-feedback textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border, #dedad5);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--surface, #fff);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+.tutor-feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+.tutor-feedback-notice {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  margin-top: 12px;
+}
+.tutor-feedback [role='alert'] {
+  color: var(--danger, #b42318);
+  font-size: 0.87rem;
+}
+.tutor-detailed-controls > summary {
+  cursor: pointer;
+  padding: 14px;
+  font-size: 0.87rem;
+  color: var(--muted, #6b6863);
+  min-height: 44px;
+}
+.voice-feedback-entry {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 16px;
+}
+.voice-feedback-button {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  color: var(--muted, #6b6863);
+  background: transparent;
+}
+.tutor-feedback-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  border: 0;
+  border-radius: 22px;
+  width: min(640px, calc(100vw - 24px));
+  max-height: calc(100dvh - 40px);
+  padding: 0;
+  background: var(--surface, #fff);
+  color: var(--text, #292725);
+}
+.tutor-feedback-dialog::backdrop {
+  background: #0007;
+}
+.tutor-feedback-dialog .tutor-feedback {
+  border: 0;
+  padding-top: 52px;
+}
+.tutor-feedback-close {
+  position: absolute;
+  right: 10px;
+  top: 7px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: inherit;
+}
+@media (max-width: 540px) {
+  .tutor-tuning {
+    grid-template-columns: 1fr;
+  }
+  .tutor-tuning > div {
+    display: grid;
+    grid-template-columns: 95px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .tutor-tuning dt {
+    margin: 0;
+  }
+  .tutor-feedback-ratings small {
+    font-size: 0.61rem;
+  }
+  .voice-feedback-entry {
+    padding: 0 12px;
+  }
+  .voice-feedback-button {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+}

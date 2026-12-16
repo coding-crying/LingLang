@@ -228,7 +228,7 @@ Do not teach. Do not explain. Do not add anything else.`,
       nativeLanguage: langConfig.nativeLanguage,
       userLevel: isNew ? 'beginner' : 'intermediate',
       persona: "You are a sharp, witty language tutor. Roast mistakes with charm — not cruelty. No cheerleading.",
-      frontier: { state: 'balance', directive: 'Just react to what they say.', dueWords: '', newWords: '' },
+      frontier: { state: 'balance', dueWords: '', newWords: '' },
       goalUpdate: levelNote,
     });
 

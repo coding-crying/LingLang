@@ -1,0 +1,14 @@
+# LingLang Home optional HTTPS (compose profile `https`). Browsers grant the
+# microphone only in a secure context, so LAN phones/laptops need this (or
+# your own reverse proxy / Tailscale). Install Caddy's root certificate on each
+# device: docs/linglang-home/README.md#https-for-lan-microphones
+{
+	local_certs
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+https://{$LINGLANG_HOSTNAME}:{$LINGLANG_HTTPS_PORT} {
+	tls internal
+	reverse_proxy 127.0.0.1:{$LINGLANG_PORT}
+}

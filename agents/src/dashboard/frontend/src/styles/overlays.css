@@ -1,0 +1,144 @@
+/* SPDX-License-Identifier: Apache-2.0
+ *
+ * Overlays: sheets, dialogs, popovers. HeroUI already gives each of them an
+ * enter and an exit state (data-entering / data-exiting); this file puts
+ * those on the motion tokens and fixes where a sheet sits on a desktop.
+ */
+
+/* One rhythm for every overlay: in on --dur-base, out on --dur-fast. */
+.drawer__backdrop,
+.modal__backdrop {
+  transition-duration: var(--dur-base);
+  transition-timing-function: var(--ease-out);
+}
+.drawer__backdrop[data-exiting='true'],
+.modal__backdrop[data-exiting='true'] {
+  transition-duration: var(--dur-fast);
+}
+.drawer__dialog {
+  --drawer-enter-duration: var(--dur-slow);
+  --drawer-exit-duration: var(--dur-base);
+  --drawer-enter-ease: var(--ease-out);
+  --drawer-exit-ease: cubic-bezier(0.4, 0, 1, 1);
+}
+
+/* A bottom sheet with a drag handle is a phone pattern. From tablet width up
+ * the same sheet is a centred dialog: no handle, and it arrives by scaling up
+ * a little instead of sliding from an edge it is not attached to. */
+@media (min-width: 760px) {
+  .drawer__content--bottom:has(.polished-sheet) {
+    align-items: center;
+  }
+  .polished-sheet,
+  .polished-sheet.drawer__dialog[data-placement='bottom'] {
+    width: min(620px, calc(100% - 48px));
+    max-height: min(760px, calc(100dvh - 64px));
+    margin: 0 auto;
+    border: 1px solid var(--border);
+    border-radius: 26px;
+    transition:
+      translate var(--dur-base) var(--ease-out),
+      scale var(--dur-base) var(--ease-out),
+      opacity var(--dur-base) var(--ease-out);
+  }
+  .polished-sheet .drawer__handle {
+    display: none;
+  }
+  .drawer__content--bottom[data-entering='true'] .polished-sheet,
+  .drawer__content--bottom[data-exiting='true'] .polished-sheet {
+    translate: 0 14px;
+    scale: 0.97;
+    opacity: 0;
+  }
+  .drawer__content--bottom[data-exiting='true'] .polished-sheet {
+    transition-duration: var(--dur-fast);
+  }
+}
+
+/* Native <dialog> panels (word review details): same arrival, and a real
+ * exit, using @starting-style and discrete transitions where supported. */
+.srs-details-panel {
+  opacity: 0;
+  translate: 0 12px;
+  transition:
+    opacity var(--dur-fast) ease,
+    translate var(--dur-fast) ease,
+    overlay var(--dur-fast) allow-discrete,
+    display var(--dur-fast) allow-discrete;
+}
+.srs-details-panel[open] {
+  opacity: 1;
+  translate: 0 0;
+  transition-duration: var(--dur-base);
+  transition-timing-function: var(--ease-out);
+}
+@starting-style {
+  .srs-details-panel[open] {
+    opacity: 0;
+    translate: 0 12px;
+  }
+}
+.srs-details-panel::backdrop {
+  background: var(--backdrop);
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) ease,
+    overlay var(--dur-fast) allow-discrete,
+    display var(--dur-fast) allow-discrete;
+}
+.srs-details-panel[open]::backdrop {
+  opacity: 1;
+}
+@starting-style {
+  .srs-details-panel[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* The "Recalled" chip arrives with one small success motion. */
+.srs-badge-arrive {
+  animation: llPop var(--dur-slow) var(--ease-spring) 1 both;
+}
+.srs-badge-recalled.srs-badge-arrive .srs-badge-icon {
+  animation: llPop var(--dur-slow) var(--ease-spring) 120ms 1 both;
+}
+
+/* Language sheet: a group that is entirely Beta says so once, in its heading. */
+.language-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Options menu: facts first, then the actions together at the foot. */
+.voice-options-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.voice-options-actions .button {
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  justify-content: flex-start;
+  padding: 10px 14px;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+/* Native selects in dialogs and filters take the field shape and one chevron,
+ * so they sit beside text fields without looking like a different control. */
+.material-language-field select,
+.material-filters select,
+.tutor-voice-picker select {
+  appearance: none;
+  padding-inline-end: 38px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%237a8090' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 13px center;
+  cursor: pointer;
+}
+[dir='rtl'] :is(.material-language-field, .material-filters, .tutor-voice-picker) select {
+  background-position: left 13px center;
+}

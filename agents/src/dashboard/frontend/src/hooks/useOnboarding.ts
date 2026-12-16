@@ -1,16 +1,8 @@
-/**
- * useOnboarding — extracted (Task 4b) from VoiceRoom.tsx's inline
- * onboarding-gate check.
- *
- * Fetches `/api/me` to find the current user + their target language, then
- * `/api/users/:id/onboarding/:lang` to see whether the onboarding gate has
- * been completed. Exposes the resulting userId/targetLang too, since the
- * new tabbed shell (AppShell) needs both anyway — the caller (AppShell)
- * gates the entire tabbed app on `needsOnboarding`, not just the Voice
- * screen the way VoiceRoom.tsx did.
- */
-
-import { useCallback, useEffect, useState } from 'react';
+// SPDX-FileCopyrightText: 2025 LiveKit, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { LANGUAGE_CATALOG, isBetaLanguage } from '../../../../config/language-catalog';
 import { apiFetch } from '../lib/api';
 
 // Display names for languages actually implemented in
@@ -23,30 +15,31 @@ import { apiFetch } from '../lib/api';
 // picker's own source and caused a silent connect-time crash for
 // unsupported codes — see LanguageSheet.tsx's comment.
 export const LANGUAGE_NAMES: Record<string, string> = {
-  en: 'English', ru: 'Russian', es: 'Spanish', fr: 'French',
-  pt: 'Portuguese', ar: 'Arabic', zh: 'Chinese',
+  ...Object.fromEntries(Object.entries(LANGUAGE_CATALOG).map(([code, lang]) => [code, lang.name])),
+  en: 'English',
+  ru: 'Russian',
+  es: 'Spanish',
+  fr: 'French',
+  pt: 'Portuguese',
+  ar: 'Arabic',
+  zh: 'Chinese',
+  it: 'Italian',
+  de: 'German',
+  nl: 'Dutch',
 };
 
+export interface ConfirmedLanguages { userId: string; nativeLanguage: string; targetLanguage: string }
+
 export interface OnboardingResult {
-  /** True once the initial /api/me + /api/users/:id/onboarding/:lang
-   *  round-trip has resolved (successfully or not) — mirrors VoiceRoom's
-   *  original `onboardingChecked` flag. */
   checked: boolean;
   needsOnboarding: boolean;
   userId: string;
   targetLang: string | null;
+  nativeLang: string | null;
   languageName: string | null;
-  /** Mark onboarding as complete client-side (both the "submitted the
-   *  form" and "skipped to talk to the tutor instead" paths call this —
-   *  identical to VoiceRoom's onComplete/onSkipToVoice, which did the same
-   *  `setNeedsOnboarding(false)` in both branches). */
-  markComplete: () => void;
-  /** Re-run the /api/me + onboarding check. Used after switching target
-   *  language (LanguageSheet) so the gate re-evaluates onboarding status
-   *  for the new language — a language the user hasn't onboarded in yet
-   *  should show the onboarding gate again, same as it would on a fresh
-   *  login for that language. */
-  refresh: () => Promise<void>;
+  languageBeta: boolean;
+  error: string;
+  refresh: (expected?: ConfirmedLanguages) => Promise<boolean>;
 }
 
 export function useOnboarding(): OnboardingResult {
@@ -54,41 +47,78 @@ export function useOnboarding(): OnboardingResult {
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [userId, setUserId] = useState('');
   const [targetLang, setTargetLang] = useState<string | null>(null);
+  const [nativeLang, setNativeLang] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const request = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (expected?: ConfirmedLanguages) => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const signal = controller.signal;
+    setError('');
     try {
-      const meRes = await apiFetch('/api/me');
-      if (!meRes.ok) { setChecked(true); return; }
-      const { user } = await meRes.json();
+      const response = await apiFetch('/api/me', { signal });
+      if (!response.ok) throw new Error('Could not load your account. Please retry.');
+      const { user } = await response.json();
+      if (signal.aborted) return false;
+      if (expected && (user?.id !== expected.userId || user?.nativeLanguage !== expected.nativeLanguage || user?.targetLanguage !== expected.targetLanguage))
+        throw new Error('Could not reload your saved languages. Please retry.');
       const uid = user?.id ?? '';
       const lang = typeof user?.targetLanguage === 'string' ? user.targetLanguage : null;
-      setUserId(uid);
-      setTargetLang(lang);
-      setNeedsOnboarding(!lang);
+      const publishProfile = () => {
+        setUserId(uid);
+        setTargetLang(lang);
+        setNativeLang(typeof user?.nativeLanguage === 'string' ? user.nativeLanguage : null);
+        setChecked(true);
+      };
+      // Only the authoritative profile confirms a language save. Optional
+      // learning background must not keep that save (or conversation) pending.
+      publishProfile();
+      setNeedsOnboarding(true);
       if (uid && lang) {
-        const obRes = await apiFetch(`/api/users/${uid}/onboarding/${lang}`);
-        if (obRes.ok) {
-          const ob = await obRes.json();
-          setNeedsOnboarding(!ob.isComplete);
-        }
+        void (async () => {
+          try {
+            const result = await apiFetch(
+              `/api/users/${encodeURIComponent(uid)}/onboarding/${encodeURIComponent(lang)}`,
+              { signal },
+            );
+            if (!result.ok) throw new Error('Learning background is unavailable. You can still talk.');
+            const onboarding = await result.json();
+            if (!signal.aborted) setNeedsOnboarding(!onboarding.isComplete);
+          } catch (reason) {
+            // A successor refresh or unmount retires both success and failure.
+            if (!signal.aborted)
+              setError(reason instanceof Error ? reason.message : 'Learning background is unavailable. You can still talk.');
+          }
+        })();
       }
-    } catch { /* non-fatal */ }
-    setChecked(true);
+      return !signal.aborted;
+    } catch (reason) {
+      if (!signal.aborted)
+        setError(
+          reason instanceof Error ? reason.message : 'Could not load your account. Please retry.',
+        );
+      return false;
+    } finally {
+      if (!signal.aborted) setChecked(true);
+    }
   }, []);
 
   useEffect(() => {
     void load();
+    return () => request.current?.abort();
   }, [load]);
-
-  const markComplete = useCallback(() => setNeedsOnboarding(false), []);
 
   return {
     checked,
     needsOnboarding,
     userId,
     targetLang,
+    nativeLang,
+    error,
     languageName: targetLang ? (LANGUAGE_NAMES[targetLang] ?? targetLang) : null,
-    markComplete,
+    languageBeta: targetLang ? isBetaLanguage(targetLang) : false,
     refresh: load,
   };
 }

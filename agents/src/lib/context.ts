@@ -3,21 +3,41 @@ import { userVocabulary, units, lexemes, users, activeGoals, userNotes, sessionS
 import { eq, and, asc, desc, lte, isNull, sql, isNotNull, inArray } from 'drizzle-orm';
 import { isPlaceholderLexeme } from './learner-view.js';
 
+/** Process-local journal owned by one retained accepted planner decision. */
+export interface PlannerGoalCheckpoint {
+  completed: Map<number, unknown>;
+  uncertain: Set<number>;
+}
+
+export type PlannerGoalOutcome =
+  | { disposition: 'completed'; context: string | null }
+  | { disposition: 'cancelled' | 'retryable_failure' | 'outcome_unknown'; error?: string };
+
 export class ContextManager {
 
-  static async getInitialContext(userId: string): Promise<string> {
+  static async getInitialContext(
+    userId: string,
+    scope?: { readonly language: string; readonly isCurrent: () => boolean },
+  ): Promise<string> {
+    const language = scope?.language;
+    const isCurrent = scope?.isCurrent;
+    const assertCurrent = () => {
+      if (isCurrent && !isCurrent()) throw new Error('Planner context scope retired');
+    };
+    assertCurrent();
     console.log(`[Context] Fetching context for ${userId}...`);
 
-    // Get user to determine target language
+    // Profile metadata remains owner-scoped; only legacy calls use its target.
     const user = await db.query.users.findFirst({
       where: eq(users.id, userId)
     });
+    assertCurrent();
 
     if (!user) {
       return "No user profile found.";
     }
 
-    const targetLang = user.targetLanguage;
+    const targetLang = scope ? language : user.targetLanguage;
     if (!targetLang) {
       return 'No target language selected. The learner must choose one before starting a lesson.';
     }
@@ -54,6 +74,7 @@ export class ContextManager {
       orderBy: [asc(userVocabulary.due)],
       limit: 20,
     });
+    assertCurrent();
     // Placeholder lexemes (native-substitution rows tagged with the target
     // language itself — lemma === its own nativeLemma link) still need
     // dropping in JS; the same contamination learner-view.ts already
@@ -67,10 +88,18 @@ export class ContextManager {
 
     console.log(`[Context] Querying new words...`);
     // Pick new words by frequency rank (breadth-first, not unit-based)
+    const progressScope = and(
+      eq(userVocabulary.userId, userId),
+      scope ? inArray(
+        userVocabulary.lexemeId,
+        db.select({ id: lexemes.id }).from(lexemes).where(eq(lexemes.language, targetLang)),
+      ) : undefined,
+    );
     const allStartedVocab = await db.query.userVocabulary.findMany({
-      where: eq(userVocabulary.userId, userId),
+      where: progressScope,
       columns: { lexemeId: true },
     });
+    assertCurrent();
     const startedLexemeIds = new Set(allStartedVocab.map((p: typeof userVocabulary.$inferSelect) => p.lexemeId));
     const newWordCandidates = await db.query.lexemes.findMany({
       where: and(
@@ -79,6 +108,7 @@ export class ContextManager {
       orderBy: [asc(lexemes.frequencyRank)],
       limit: 30,
     });
+    assertCurrent();
     console.log(`[Context] Found ${newWordCandidates.length} candidates`);
 
     // Filter: words not already in dueReviews or started vocab
@@ -89,9 +119,10 @@ export class ContextManager {
         .join(', ');
 
     const hasAnyProgress = (await db.query.userVocabulary.findFirst({
-      where: eq(userVocabulary.userId, userId),
+      where: progressScope,
       columns: { id: true }
     })) != null;
+    assertCurrent();
     const isNewUser = !hasAnyProgress;
 
     return `
@@ -223,13 +254,77 @@ New Vocabulary to Introduce (by frequency): ${newWords || "None"}
   }
 
   /**
+   * Explicit planner effect; call only after accepting a valid decision.
+   * Retain one checkpoint and the same user/language/analysis snapshot for
+   * sequential retries of that decision. Never share it with a new decision.
+   * Successful reads fix the policy path; successful writes are not replayed.
+   * A rejected started write stays unknown and must not be blindly retried.
+   * Only completed (including context:null) acknowledges finished maintenance.
+   * Callers still recheck ownership before publishing the returned context.
+   * This in-memory journal cannot roll back started writes, serialize other
+   * writers, or provide durable exactly-once effects across processes/restarts.
+   */
+  static async maintainPlannerGoals(
+    userId: string,
+    recentAnalysis: { errors: { lemma: string; grammarRule?: { rule: string; example: string } }[]; grammarHints: string[] } | undefined,
+    scope: { readonly language: string; readonly isCurrent: () => boolean },
+    checkpoint: PlannerGoalCheckpoint = { completed: new Map(), uncertain: new Set() },
+  ): Promise<PlannerGoalOutcome> {
+    if (!scope || typeof scope.language !== 'string' || !scope.language || typeof scope.isCurrent !== 'function') {
+      throw new Error('Planner goal maintenance requires an explicit scope');
+    }
+    if (checkpoint.uncertain.size > 0) return { disposition: 'outcome_unknown' };
+    const { language, isCurrent } = scope;
+    const cancelled = new Error('Planner goal maintenance scope retired');
+    const assertCurrent = () => {
+      if (!isCurrent()) throw cancelled;
+      return true;
+    };
+    let cursor = 0;
+    const step = async <T>(kind: 'read' | 'write', operation: () => PromiseLike<T>): Promise<T> => {
+      const index = cursor++;
+      assertCurrent();
+      if (checkpoint.completed.has(index)) return checkpoint.completed.get(index) as T;
+      // No read or pre-write retirement is an ambiguous persistence attempt.
+      if (kind === 'write') checkpoint.uncertain.add(index);
+      const result = await operation();
+      // Keep successful reads too: replaying policy against newly written rows
+      // can change branches and select another vocabulary item on recovery.
+      checkpoint.completed.set(index, kind === 'read' ? structuredClone(result) : result);
+      checkpoint.uncertain.delete(index);
+      // A returned write remains known even if ownership retired during await.
+      assertCurrent();
+      return result;
+    };
+    try {
+      const context = await this.updateGoals(userId, recentAnalysis, { language, isCurrent: assertCurrent, step });
+      assertCurrent();
+      return { disposition: 'completed', context };
+    } catch (error) {
+      if (checkpoint.uncertain.size > 0) return { disposition: 'outcome_unknown', error: String(error) };
+      if (error === cancelled) return { disposition: 'cancelled' };
+      return { disposition: 'retryable_failure', error: String(error) };
+    }
+  }
+
+  /**
    * Multi-goal system: maintain up to 3 active goals with priorities.
    * Never blocks — always returns ALL active goal messages for the tutor.
    */
   static async updateGoals(
     userId: string,
     recentAnalysis?: { errors: { lemma: string; grammarRule?: { rule: string; example: string } }[]; grammarHints: string[] },
+    scope?: {
+      readonly language: string;
+      readonly isCurrent: () => boolean;
+      /** Internal accepted-decision journal hook; omitted by legacy callers. */
+      readonly step?: <T>(kind: 'read' | 'write', operation: () => PromiseLike<T>) => Promise<T>;
+    },
   ): Promise<string | null> {
+    const step = scope?.step ?? (<T>(_kind: 'read' | 'write', operation: () => PromiseLike<T>) => operation());
+    const language = scope?.language;
+    const isCurrent = scope?.isCurrent ?? (() => true);
+    if (!isCurrent()) return null;
     const MAX_ACTIVE_GOALS = 3;
     const now = new Date();
 
@@ -237,8 +332,9 @@ New Vocabulary to Introduce (by frequency): ${newWords || "None"}
     // Portuguese remediation goal surfaced in a Russian session's planner
     // prompt (confirmed live 2026-07-02). Legacy rows with a null
     // language_code simply drop out of view.
-    const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
-    const targetLang = user?.targetLanguage;
+    const user = scope ? undefined : await step('read', () => db.query.users.findFirst({ where: eq(users.id, userId) }));
+    if (!isCurrent()) return null;
+    const targetLang = scope ? language : user?.targetLanguage;
     if (!targetLang) return null;
     const scoped = and(
       eq(activeGoals.userId, userId),
@@ -246,40 +342,55 @@ New Vocabulary to Introduce (by frequency): ${newWords || "None"}
       eq(activeGoals.languageCode, targetLang),
     );
 
+    const vocabularyScope = and(
+      eq(userVocabulary.userId, userId),
+      scope ? inArray(
+        userVocabulary.lexemeId,
+        db.select({ id: lexemes.id }).from(lexemes).where(eq(lexemes.language, targetLang)),
+      ) : undefined,
+    );
+
     // 1. Complete any goals whose target word was used correctly (sustained — at least 2 reps).
     // Also retire goals whose target lexeme no longer exists (contamination
     // cleanups delete lexemes; their goals used to linger active forever and
     // this loop re-queried every one of them on every user turn — 145 zombie
     // goals observed live, 2026-07-02).
-    const activeGoalsList = await db.query.activeGoals.findMany({
+    const activeGoalsList = await step('read', () => db.query.activeGoals.findMany({
       where: scoped,
       orderBy: [asc(activeGoals.priority)],
-    });
+    }));
+    if (!isCurrent()) return null;
 
     for (const goal of activeGoalsList) {
-      const lexemeExists = await db.query.lexemes.findFirst({
-        where: eq(lexemes.id, goal.targetId),
+      const lexemeExists = await step('read', () => db.query.lexemes.findFirst({
+        where: and(eq(lexemes.id, goal.targetId), scope ? eq(lexemes.language, targetLang) : undefined),
         columns: { id: true },
-      });
+      }));
+      if (!isCurrent()) return null;
       if (!lexemeExists) {
-        await db.update(activeGoals)
+        if (!isCurrent()) return null;
+        await step('write', () => db.update(activeGoals)
           .set({ status: 'failed', updatedAt: now })
-          .where(eq(activeGoals.id, goal.id));
+          .where(and(eq(activeGoals.id, goal.id), scope ? scoped : undefined)));
+        if (!isCurrent()) return null;
         continue;
       }
 
-      const progress = await db.query.userVocabulary.findFirst({
+      const progress = await step('read', () => db.query.userVocabulary.findFirst({
         where: and(
-          eq(userVocabulary.userId, userId),
+          vocabularyScope,
           eq(userVocabulary.lexemeId, goal.targetId),
         ),
         with: { lexeme: true },
-      });
+      }));
+      if (!isCurrent()) return null;
 
       if (progress && progress.state >= 2 && progress.reps >= 2 && progress.lastReview && progress.lastReview > goal.createdAt) {
-        await db.update(activeGoals)
+        if (!isCurrent()) return null;
+        await step('write', () => db.update(activeGoals)
           .set({ status: 'completed', updatedAt: now })
-          .where(eq(activeGoals.id, goal.id));
+          .where(and(eq(activeGoals.id, goal.id), scope ? scoped : undefined)));
+        if (!isCurrent()) return null;
       }
     }
 
@@ -289,20 +400,23 @@ New Vocabulary to Introduce (by frequency): ${newWords || "None"}
     if (recentAnalysis && recentAnalysis.errors.length > 0) {
       for (const error of recentAnalysis.errors) {
         // Find the lexeme to check POS before creating a goal
-        const lexeme = await db.query.lexemes.findFirst({
+        const lexeme = await step('read', () => db.query.lexemes.findFirst({
           where: and(eq(lexemes.lemma, error.lemma), eq(lexemes.language, targetLang)),
-        });
+        }));
+        if (!isCurrent()) return null;
 
         if (!lexeme || GOAL_FUNCTION_POS.has(lexeme.pos)) continue;
 
         // Check if there's already an active goal for this word
-        const existing = await db.query.activeGoals.findFirst({
+        const existing = await step('read', () => db.query.activeGoals.findFirst({
           where: and(
             eq(activeGoals.userId, userId),
             eq(activeGoals.status, 'active'),
             eq(activeGoals.targetId, lexeme.id),
+            scope ? eq(activeGoals.languageCode, targetLang) : undefined,
           ),
-        });
+        }));
+        if (!isCurrent()) return null;
 
         if (!existing) {
           // Remediation goals respect the same cap as vocab goals — they
@@ -310,39 +424,44 @@ New Vocabulary to Introduce (by frequency): ${newWords || "None"}
           // simultaneously-"active" goals (each re-checked with its own DB
           // queries on every turn). Three goals is all the planner prompt
           // can act on anyway; older errors resurface through FSRS.
-          const activeCount = await db.query.activeGoals.findMany({
+          const activeCount = await step('read', () => db.query.activeGoals.findMany({
             where: scoped,
             columns: { id: true },
-          });
+          }));
+          if (!isCurrent()) return null;
           if (activeCount.length >= MAX_ACTIVE_GOALS) break;
 
-          await db.insert(activeGoals).values({
-              userId,
-              languageCode: targetLang,
-              type: 'remediation',
-              targetId: lexeme.id,
-              status: 'active',
-              priority: 1,
-              grammarContext: error.grammarRule ? JSON.stringify(error.grammarRule) : null,
-              pattern: error.grammarRule?.rule ? error.grammarRule.rule.split(' ').slice(0, 3).join('_') : null,
-              createdAt: now,
-              updatedAt: now,
-            }).onConflictDoNothing();
-          }
+          if (!isCurrent()) return null;
+          await step('write', () => db.insert(activeGoals).values({
+            userId,
+            languageCode: targetLang,
+            type: 'remediation',
+            targetId: lexeme.id,
+            status: 'active',
+            priority: 1,
+            grammarContext: error.grammarRule ? JSON.stringify(error.grammarRule) : null,
+            pattern: error.grammarRule?.rule ? error.grammarRule.rule.split(' ').slice(0, 3).join('_') : null,
+            createdAt: now,
+            updatedAt: now,
+          }).onConflictDoNothing());
+          if (!isCurrent()) return null;
+        }
       }
     }
 
     // 3. If we have fewer than MAX_ACTIVE_GOALS, fill with vocab goals
-    const currentActive = await db.query.activeGoals.findMany({
+    const currentActive = await step('read', () => db.query.activeGoals.findMany({
       where: scoped,
       orderBy: [asc(activeGoals.priority)],
-    });
+    }));
+    if (!isCurrent()) return null;
 
     if (currentActive.length < MAX_ACTIVE_GOALS) {
-      const startedLexemes = await db.query.userVocabulary.findMany({
-        where: eq(userVocabulary.userId, userId),
+      const startedLexemes = await step('read', () => db.query.userVocabulary.findMany({
+        where: vocabularyScope,
         columns: { lexemeId: true },
-      });
+      }));
+      if (!isCurrent()) return null;
       const activeTargets = new Set(currentActive.map(g => g.targetId));
       const startedIds = new Set(startedLexemes.map(p => p.lexemeId));
 
@@ -352,16 +471,18 @@ New Vocabulary to Introduce (by frequency): ${newWords || "None"}
 
       // Use frequency_rank to pick the most common word the user hasn't seen yet
       // This gives breadth coverage, not synonym clusters
-      const allLexemes = await db.query.lexemes.findMany({
+      const allLexemes = await step('read', () => db.query.lexemes.findMany({
         where: eq(lexemes.language, targetLang),
         orderBy: [asc(lexemes.frequencyRank)],
         limit: 200,
-      });
+      }));
+      if (!isCurrent()) return null;
 
       const unstartedLexeme = allLexemes.find(l => !excludeIds.includes(l.id));
 
       if (unstartedLexeme && currentActive.length < MAX_ACTIVE_GOALS) {
-        await db.insert(activeGoals).values({
+        if (!isCurrent()) return null;
+        await step('write', () => db.insert(activeGoals).values({
           userId,
           languageCode: targetLang,
           type: 'vocab',
@@ -372,21 +493,26 @@ New Vocabulary to Introduce (by frequency): ${newWords || "None"}
           pattern: null,
           createdAt: now,
           updatedAt: now,
-        }).onConflictDoNothing();
+        }).onConflictDoNothing());
+        if (!isCurrent()) return null;
       }
     }
 
     // 4. Build the goal message for the tutor — ALL active goals, not just one
-    const allActive = await db.query.activeGoals.findMany({
+    const allActive = await step('read', () => db.query.activeGoals.findMany({
       where: scoped,
       orderBy: [asc(activeGoals.priority)],
-    });
+    }));
+    if (!isCurrent()) return null;
 
     if (allActive.length === 0) return null;
 
     const goalMessages: string[] = [];
     for (const goal of allActive) {
-      const lexeme = await db.query.lexemes.findFirst({ where: eq(lexemes.id, goal.targetId) });
+      const lexeme = await step('read', () => db.query.lexemes.findFirst({
+        where: and(eq(lexemes.id, goal.targetId), scope ? eq(lexemes.language, targetLang) : undefined),
+      }));
+      if (!isCurrent()) return null;
       if (!lexeme) continue;
 
       if (goal.type === 'remediation') {
@@ -397,6 +523,7 @@ New Vocabulary to Introduce (by frequency): ${newWords || "None"}
       }
     }
 
+    if (!isCurrent()) return null;
     return goalMessages.length > 0 ? goalMessages.join('\n') : null;
   }
 
