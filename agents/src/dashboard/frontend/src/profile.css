@@ -1,0 +1,244 @@
+/* SPDX-FileCopyrightText: 2025 LiveKit, Inc.
+ * SPDX-License-Identifier: Apache-2.0 */
+
+/* Keep presentation scoped to Profile: no global card/field/provider changes. */
+.profile-tab.profile-tab {
+  max-width: 1120px;
+  padding: 30px 40px 40px;
+  gap: 24px;
+}
+
+.profile-beta {
+  padding: 3px 7px;
+  border: 1px solid var(--accent-border);
+  border-radius: 5px;
+  color: var(--accent-soft-foreground);
+  background: var(--accent-soft);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.profile-tab .conversation-settings {
+  gap: 14px;
+}
+.profile-tab .settings-card {
+  min-width: 0;
+  margin: 0;
+  padding: 22px 26px;
+  border: 1px solid var(--ll-border);
+  border-radius: 12px;
+  background: var(--ll-surface);
+}
+.profile-tab .settings-card h2 {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.profile-tab .settings-card > p {
+  max-width: 72ch;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.profile-tab .settings-card > label {
+  max-width: 320px;
+}
+.profile-tab .settings-fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+.profile-tab .settings-card label {
+  min-width: 0;
+  font-size: 12px;
+}
+.profile-tab .settings-card select {
+  min-width: 0;
+  min-height: 44px;
+  padding: 9px 30px 9px 11px;
+  font-size: 13px;
+  border-radius: 7px;
+}
+.profile-tab .settings-card textarea {
+  font-size: 13px;
+  line-height: 1.6;
+  border-radius: 7px;
+}
+.profile-tab .settings-card > summary {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  min-height: 32px;
+  padding-right: 24px;
+  list-style: none;
+  cursor: pointer;
+}
+.profile-tab .settings-card > summary::-webkit-details-marker {
+  display: none;
+}
+.profile-tab .settings-card > summary::after {
+  content: '⌄';
+  position: absolute;
+  right: 0;
+  color: var(--text-dim);
+  font-size: 20px;
+}
+.profile-tab .settings-card[open] > summary::after {
+  content: '⌃';
+}
+.profile-tab .settings-card > summary h2 {
+  margin: 0;
+}
+.profile-tab .settings-card > summary span {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.profile-tab .settings-card[open] > summary {
+  margin-bottom: 18px;
+}
+.profile-tab .settings-actions {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.profile-tab .settings-actions button {
+  min-height: 44px;
+}
+.profile-tab .settings-preview {
+  max-width: 100%;
+}
+.profile-tab.profile-tab .profile-advanced {
+  margin-top: 0;
+  flex-shrink: 0;
+}
+.profile-tab .profile-advanced > summary {
+  min-height: 78px;
+  padding: 16px 22px;
+  gap: 14px;
+  border: 1px solid var(--ll-border);
+  border-radius: 12px;
+  background: var(--ll-surface);
+}
+.profile-settings-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 11px;
+  color: var(--text-dim);
+  background: var(--surface2);
+}
+.profile-advanced-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 4px;
+}
+.profile-advanced-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.profile-tab .profile-advanced-hint {
+  margin-left: 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.profile-tab .profile-advanced > summary::after {
+  margin-left: auto;
+  color: var(--text-dim);
+  font-size: 15px;
+}
+.profile-tab .profile-advanced .card {
+  min-width: 0;
+}
+.profile-tab .profile-advanced input {
+  min-width: 0;
+}
+
+.profile-tab summary:focus-visible,
+.profile-tab select:focus-visible,
+.profile-tab textarea:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+}
+
+@media (max-width: 900px) {
+  .profile-tab.profile-tab {
+    padding: 24px;
+  }
+  .profile-tab .settings-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .profile-tab.profile-tab {
+    padding: 18px 16px 28px;
+    gap: 20px;
+  }
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  .profile-tab .settings-card {
+    padding: 20px;
+  }
+  .profile-tab .settings-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .profile-tab .settings-card > summary {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .profile-tab .settings-card > summary::after {
+    top: 0;
+  }
+  .profile-tab .settings-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .profile-tab .profile-advanced > summary {
+    padding: 15px;
+    gap: 10px;
+  }
+  .profile-tab .profile-advanced [role='radiogroup'] {
+    flex-direction: column;
+  }
+  .profile-tab .profile-advanced [role='radiogroup'] > .toggle-button {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    white-space: normal;
+  }
+}

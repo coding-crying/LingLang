@@ -4,10 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>LingLang</title>
-  <meta name="theme-color" content="#0485f7" />
+  <!-- Browser chrome matches the graphite rail (design-tokens.css --rail). -->
+  <meta name="theme-color" content="#20212a" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0f1014" media="(prefers-color-scheme: dark)" />
   <meta name="description" content="LingLang — voice-first language tutor." />
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="LingLang" />
@@ -24,7 +27,7 @@
        (via unicode-range @font-face blocks) alongside Latin — needed for
        Russian target-language UI text. -->
   <link
-    href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Golos+Text:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..700&family=Onest:wght@400;500;600;700&family=Golos+Text:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap"
     rel="stylesheet"
   />
   <!-- 2026-07-03: pre-hydration theme script (Task 2). Mirrors

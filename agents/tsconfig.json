@@ -1,39 +1,36 @@
 {
-  "extends": "../tsconfig.json",
+  // Self-contained app config. This package used to `extend` the LiveKit
+  // agents-js SDK monorepo's ../tsconfig.json, which does not exist in a
+  // LingLang checkout or any frozen release. With that parent missing, tsc
+  // and tsup failed outright, Vitest (vite/tsconfck) refused to transform any
+  // file, and tsx silently ignored this whole file at runtime.
+  //
+  // tsx APPLIES this file at runtime now that it parses, so the options here
+  // must not change emitted JavaScript relative to the frozen runtime's
+  // previous no-tsconfig transform: no baseUrl, no non-empty `paths`, no
+  // verbatimModuleSyntax / preserveValueImports, no experimentalDecorators.
+  // Target ES2022 keeps esbuild's define semantics for class fields.
+  // src/build-config.test.ts pins those invariants.
   "compilerOptions": {
-    "rootDir": "./src",
-    "declarationDir": "dist",
-    "outDir": "dist",
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
+    "types": ["node"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "strict": true,
     "esModuleInterop": true,
-    // 2026-07-12: ../tsconfig.json's `paths` block is livekit-agents-js SDK
-    // repo-internal tooling ("@livekit/agents" -> agents/src,
-    // "@livekit/agents-plugin-*" -> plugins/*/src) for linking the SDK's
-    // own sibling packages during ITS development. This LingLang app just
-    // happens to live at the same "agents/" path slot in this checkout, so
-    // it inherits that mapping too — and tsx (unlike plain tsc) actually
-    // APPLIES tsconfig paths at runtime. Every `import
-    // '@livekit/agents-plugin-google'` was silently getting rewritten to
-    // the SDK repo's own unbuilt in-tree plugin (v1.0.30, built against
-    // @livekit/agents@1.2.3) instead of our real installed npm dependency
-    // (1.5.0, matching the rest of the app). Two different @livekit/agents
-    // versions in play meant two genuinely different RealtimeModel
-    // classes, so `instanceof RealtimeModel` silently failed everywhere in
-    // the real SDK — the root cause of gemini/RealtimeModel mode never
-    // producing audio. Reset paths to empty so this package always
-    // resolves @livekit/* from node_modules like any normal consumer.
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "noEmit": true,
+    // Do not map @livekit/* to anything: resolve the installed npm packages
+    // like any normal consumer. Two copies of @livekit/agents (SDK in-tree
+    // sources vs the installed 1.5 dependency) silently broke `instanceof
+    // RealtimeModel` and Gemini audio once before (2026-07-12).
     "paths": {}
   },
-  "ts-node": {
-    "esm": true
-  },
   "include": ["src/**/*.ts"],
-  // The frontend (src/dashboard/frontend/) has its own tsconfig with a
-  // different moduleResolution ("bundler", for Vite) and its own "types"
-  // (vite/client, for import.meta.env) — its loose .ts files (hooks/, lib/)
-  // were being incidentally swept into this glob too (its .tsx files
-  // never were) and typechecked against the wrong config. Verify frontend
-  // code via `frontend/tsconfig.json` + `vite build`, not this one.
+  // The frontend (src/dashboard/frontend/) has its own tsconfig (bundler
+  // resolution, vite/client types) and is verified by its own `tsc` + `vite
+  // build`. Tests are executed by `npm test`, not compiled here.
   "exclude": ["src/**/*.test.ts", "src/dashboard/frontend/**"]
 }

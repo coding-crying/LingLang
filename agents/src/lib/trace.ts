@@ -16,6 +16,7 @@
  *   processor.analysis — processor output (errors, hints, SRS updates)
  *   processor.raw      — full processor prompt/response
  *   processor.error    — processor failure
+ *   supervisor.trigger — processor trigger handed to the live session
  *   service.init       — STT/TTS/LLM service created
  *   services.health    — per-service health check result (startup)
  *   llm.routing        — LLM call routing decision (primary/fallback, latency, error)
@@ -32,6 +33,10 @@ import { randomUUID } from 'node:crypto';
 
 export type EventType =
   | 'user.transcript'
+  | 'user.transcript.partial'   // in-flight learner speech, replaced by the final
+  | 'user.transcript.rejected'  // retract a provisional phantom by itemId
+  | 'teaching.visual'
+  | 'chat.card'         // tool feedback card (shared/chat-cards.ts), rendered with OpenUI
   | 'agent.reply'
   | 'agent.state_change'
   | 'planner.start'
@@ -41,6 +46,9 @@ export type EventType =
   | 'processor.analysis'
   | 'processor.raw'
   | 'processor.error'
+  | 'supervisor.trigger' // processor trigger dispatched to the session (goal/language candidates)
+  | 'srs.selection'
+  | 'srs.outcomes'
   | 'service.init'
   | 'services.health'
   | 'llm.routing'
@@ -92,13 +100,45 @@ function getStream(): fs.WriteStream {
  * Emit a structured event.
  * Writes a JSON line to the events file and logs to console.
  */
-export function emitEvent(type: EventType, data: Record<string, unknown>): void {
-  const event: AgentEvent = {
+type AgentEventListener = (type: string, data: Record<string, unknown>) => void;
+const eventListeners = new Set<AgentEventListener>();
+
+/**
+ * In-process tap on emitted events, for observers that must not sit in the
+ * conversation path (the decision-model shadow). A listener that throws is
+ * ignored: it can never affect the caller of emitEvent.
+ */
+export function onAgentEvent(listener: AgentEventListener): () => void {
+  eventListeners.add(listener);
+  return () => {
+    eventListeners.delete(listener);
+  };
+}
+
+// Independent ASR produces finals only. Its old fallback captions are disputed
+// readings, unlike Gemini's normal interim captions. Apply this on replay too.
+function publicEvent(event: AgentEvent): AgentEvent | null {
+  const { type, data } = event;
+  if (type === 'user.transcript.partial' && data.source === 'qwen3-asr-openrouter') return null;
+  if (type !== 'user.transcript.rejected') return event;
+  const { itemId, reason, source } = data;
+  return { ts: event.ts, sessionId: event.sessionId, type, data: {
+    ...(typeof itemId === 'string' || itemId === null ? { itemId } : {}),
+    ...(typeof reason === 'string' ? { reason } : {}),
+    ...(typeof source === 'string' ? { source } : {}),
+  } };
+}
+
+export function emitEvent(type: EventType, data: Record<string, unknown>, observerDetail?: string): void {
+  const event = publicEvent({
     ts: Date.now(),
     type,
     sessionId,
     data,
-  };
+  });
+  if (!event) return;
+  data = event.data;
+  if (type === 'user.transcript.rejected') observerDetail = undefined;
 
   // Write JSON line to shared file
   const line = JSON.stringify(event) + '\n';
@@ -110,8 +150,17 @@ export function emitEvent(type: EventType, data: Record<string, unknown>): void 
   }
 
   // Also log to console (backward compatible with /tmp/tutor-live.log)
-  const detail = data.detail || data.text || data.nudge || data.reason || '';
+  const detail = type.startsWith('user.transcript') ? '' : data.detail || data.text || data.nudge || data.reason || '';
   console.log(`[Trace] ${type}${detail ? ` ${detail}` : ''}`);
+
+  for (const listener of eventListeners) {
+    try {
+      // The bridge needs the second hearing in memory, not in the diagnostic file.
+      listener(type, observerDetail === undefined ? data : { ...data, detail: observerDetail });
+    } catch {
+      // observers never affect the conversation
+    }
+  }
 }
 
 /**
@@ -133,7 +182,8 @@ export function readRecentEvents(bytes: number = 32768): AgentEvent[] {
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
-        events.push(JSON.parse(trimmed));
+        const event = publicEvent(JSON.parse(trimmed));
+        if (event) events.push(event);
       } catch {
         // skip malformed lines
       }
@@ -182,8 +232,8 @@ export function watchEvents(
           const trimmed = line.trim();
           if (!trimmed) continue;
           try {
-            const event = JSON.parse(trimmed) as AgentEvent;
-            onEvent(event);
+            const event = publicEvent(JSON.parse(trimmed));
+            if (event) onEvent(event);
           } catch {
             // skip malformed
           }

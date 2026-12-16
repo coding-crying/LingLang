@@ -39,6 +39,7 @@ import {
 } from './prior-knowledge.js';
 import {
   evaluateProfile,
+  hasSectionAnswer,
   resolveKnownThroughOrd,
   resolveLastStudiedAt,
   type ContentIntent,
@@ -130,6 +131,9 @@ export async function reconcileSourceProgress(userId: string, sourceId: string):
 
   const source = await db.query.contentSources.findFirst({ where: eq(contentSources.id, sourceId) });
   if (!source) return { status: 'skipped', reason: 'no_source', ...EMPTY };
+  if (source.ownerId && source.ownerId !== userId) {
+    return { status: 'skipped', reason: 'source_not_owned', ...EMPTY };
+  }
   if (source.status !== 'ready') {
     // Ingestion is still running (or failed). The profile stays valid and
     // gets reconciled when ingestion finishes — see onSourceReady.
@@ -148,7 +152,7 @@ export async function reconcileSourceProgress(userId: string, sourceId: string):
   const chunks = await db.query.contentChunks.findMany({
     where: eq(contentChunks.sourceId, sourceId),
     orderBy: [asc(contentChunks.ord)],
-    columns: { id: true, ord: true },
+    columns: { id: true, ord: true, title: true, parentTitle: true },
   });
   if (chunks.length === 0) return { status: 'skipped', reason: 'no_chunks', ...EMPTY };
 
@@ -174,7 +178,14 @@ export async function reconcileSourceProgress(userId: string, sourceId: string):
   const maxOrd = chunks[chunks.length - 1]!.ord;
   const knownThroughOrd = intent === 'known'
     ? maxOrd
-    : resolveKnownThroughOrd(answers.known_through, chunks.length);
+    : resolveKnownThroughOrd(answers.known_through, chunks.length, chunks);
+
+  if (
+    hasSectionAnswer(answers.known_through) &&
+    resolveKnownThroughOrd(answers.known_through, chunks.length, chunks) === null
+  ) {
+    return { status: 'skipped', reason: 'invalid_section', ...EMPTY };
+  }
 
   // "Start over" means don't claim the chunks — but the words were still
   // learned once, so they're still seeded. The learner walks the material
@@ -220,16 +231,29 @@ export async function reconcileSourceProgress(userId: string, sourceId: string):
     }
   });
 
+  // ensureChunkDistilled logs and swallows failures, and its linker writes
+  // incrementally. A partial vocabulary (or a stale marker without a card)
+  // is not eligible for either seeding or completion. Re-read persisted
+  // readiness after preparation; the original chunk snapshot is insufficient.
+  const prepared = await db.query.contentChunks.findMany({
+    where: inArray(contentChunks.id, studied.map((chunk) => chunk.id)),
+    columns: { id: true, card: true, distilledAt: true },
+  });
+  const preparedIds = new Set(
+    prepared.filter((chunk) => chunk.distilledAt && chunk.card?.trim()).map((chunk) => chunk.id),
+  );
+
   const totals = { seeded: 0, claimedKnown: 0, skippedObserved: 0 };
   const completedChunkIds: string[] = [];
   const now = new Date();
 
   for (const chunk of studied) {
+    if (!preparedIds.has(chunk.id)) continue;
     const vocabRows = await db.query.chunkLexemes.findMany({
       where: eq(chunkLexemes.chunkId, chunk.id),
       columns: { lexemeId: true },
     });
-    if (vocabRows.length === 0) continue; // undistilled or genuinely empty
+    if (vocabRows.length === 0) continue; // prepared empty content is covered by placement
 
     // Per-chunk date: the gradient described at PACE_DAYS_PER_CHUNK.
     const daysBack = Math.min((knownThroughOrd - chunk.ord) * pace, MAX_BACKDATE_DAYS);
@@ -303,16 +327,27 @@ export async function applyProfileAnswers(
   userId: string,
   sourceId: string,
   incoming: ProfileAnswers,
-  opts: { skip?: boolean } = {},
+  opts: { skip?: boolean; isCurrent?: () => boolean } = {},
 ): Promise<ApplyAnswersResult> {
   const source = await db.query.contentSources.findFirst({ where: eq(contentSources.id, sourceId) });
   if (!source) throw new Error(`No such source: ${sourceId}`);
+  if (source.ownerId && source.ownerId !== userId) throw new Error('Source is not owned by this learner');
 
   const existing = await db.query.userSourceProfiles.findFirst({
     where: and(eq(userSourceProfiles.userId, userId), eq(userSourceProfiles.sourceId, sourceId)),
   });
 
   const answers: ProfileAnswers = { ...((existing?.answers ?? {}) as ProfileAnswers), ...incoming };
+  if (hasSectionAnswer(answers.known_through)) {
+    const chunks = await db.query.contentChunks.findMany({
+      where: eq(contentChunks.sourceId, sourceId),
+      orderBy: [asc(contentChunks.ord)],
+      columns: { id: true, ord: true, title: true, parentTitle: true },
+    });
+    if (resolveKnownThroughOrd(answers.known_through, chunks.length, chunks) === null) {
+      throw new Error('Invalid section for this source; refresh the material profile');
+    }
+  }
   const evaluation = evaluateProfile(source.kind as ContentKind, answers);
   const status: ProfileStatus = opts.skip ? 'skipped' : evaluation.status;
 
@@ -328,6 +363,11 @@ export async function applyProfileAnswers(
     reconciledAt: null,
   };
 
+  // Voice invocations may wait on parsing and these DB reads while the
+  // session switches language. Check immediately before issuing a write.
+  if (opts.isCurrent && !opts.isCurrent()) {
+    throw new Error('Session language changed before profile write');
+  }
   if (existing) {
     await db.update(userSourceProfiles).set(values)
       .where(and(eq(userSourceProfiles.userId, userId), eq(userSourceProfiles.sourceId, sourceId)));

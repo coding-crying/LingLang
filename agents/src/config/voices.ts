@@ -7,10 +7,13 @@
  * the same person got two different voices either side of signing up. The
  * handoff read as a different product.
  *
- * Gemini Live fixes the voice in the setup message and the plugin's
- * updateVoice() calls markRestartNeeded(), so a change applies to the
- * user's NEXT session, never the one they're in. Anything user-facing has
- * to say so rather than appear broken.
+ * Gemini Live fixes the voice in the setup message. A change made in the
+ * settings screen applies to the user's NEXT session, and anything
+ * user-facing has to say so rather than appear broken. A change the learner
+ * asks the tutor for during a call can be applied on that call by
+ * reconnecting without the resumption handle (lib/voice-switch.ts,
+ * LINGLANG_LIVE_VOICE_SWITCH=1); the plugin's own updateOptions({ voice })
+ * reconnects but keeps the old voice.
  */
 
 export interface VoiceOption {
@@ -31,7 +34,48 @@ export const REALTIME_VOICES: VoiceOption[] = [
   { id: 'Leda', label: 'Leda — younger, softer' },
   { id: 'Fenrir', label: 'Fenrir — energetic' },
   { id: 'Zephyr', label: 'Zephyr — bright, airy' },
+  { id: 'Achernar', label: 'Achernar' },
+  { id: 'Algenib', label: 'Algenib' },
+  { id: 'Achird', label: 'Achird' },
+  { id: 'Algieba', label: 'Algieba' },
+  { id: 'Alnilam', label: 'Alnilam' },
+  { id: 'Autonoe', label: 'Autonoe' },
+  { id: 'Callirrhoe', label: 'Callirrhoe' },
+  { id: 'Enceladus', label: 'Enceladus' },
+  { id: 'Despina', label: 'Despina' },
+  { id: 'Erinome', label: 'Erinome' },
+  { id: 'Laomedeia', label: 'Laomedeia' },
+  { id: 'Gacrux', label: 'Gacrux' },
+  { id: 'Iapetus', label: 'Iapetus' },
+  { id: 'Pulcherrima', label: 'Pulcherrima' },
+  { id: 'Sadachbia', label: 'Sadachbia' },
+  { id: 'Rasalgethi', label: 'Rasalgethi' },
+  { id: 'Schedar', label: 'Schedar' },
+  { id: 'Sadaltager', label: 'Sadaltager' },
+  { id: 'Sulafat', label: 'Sulafat' },
+  { id: 'Vindemiatrix', label: 'Vindemiatrix' },
+  { id: 'Zubenelgenubi', label: 'Zubenelgenubi' },
+  { id: 'Umbriel', label: 'Umbriel' },
 ];
+
+/**
+ * What each voice is like, for a tutor that has to pick one from "something
+ * deeper" or "less chirpy". The style word is Google's own descriptor
+ * (speech-generation docs, Dec 2026). The pitch word is measured: median
+ * pitch of one fixed sentence on gemini-3.8-live, 11 Dec 2026 (lower is
+ * under 140 Hz, higher is over 185 Hz). One sentence and a crude estimator,
+ * so it is a hint for choosing, not a label for the settings screen.
+ */
+export const VOICE_HINTS: Record<string, string> = {
+  Charon: 'lower, informative', Iapetus: 'lower, clear', Enceladus: 'lower, breathy', Sadaltager: 'lower, knowledgeable',
+  Algenib: 'lower, gravelly', Schedar: 'lower, even', Algieba: 'lower, smooth', Puck: 'lower, upbeat',
+  Alnilam: 'lower, firm', Orus: 'lower, firm', Pulcherrima: 'lower, forward', Achird: 'lower, friendly',
+  Fenrir: 'lower, excitable', Rasalgethi: 'mid, informative', Umbriel: 'mid, easy-going', Gacrux: 'mid, mature',
+  Sadachbia: 'mid, lively', Zubenelgenubi: 'mid, casual', Laomedeia: 'mid, upbeat', Aoede: 'mid, breezy',
+  Zephyr: 'higher, bright', Leda: 'higher, youthful', Kore: 'higher, firm', Vindemiatrix: 'higher, gentle',
+  Callirrhoe: 'higher, easy-going', Autonoe: 'higher, bright', Achernar: 'higher, soft', Erinome: 'higher, clear',
+  Sulafat: 'higher, warm', Despina: 'higher, smooth',
+};
 
 /**
  * Default voice, demo and app alike.

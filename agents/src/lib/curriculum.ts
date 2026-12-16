@@ -127,6 +127,37 @@ async function getKnownStatus(userId: string, lexemeIds: string[]): Promise<Map<
   return known;
 }
 
+// Empty vocabulary only has a coverage meaning once preparation completed.
+// The ingest wrapper logs and swallows failures, so awaiting it is not proof.
+function isLessonPrepared(chunk: { distilledAt: Date | null; card: string | null }): boolean {
+  return chunk.distilledAt !== null && !!chunk.card?.trim();
+}
+
+async function queueUnpreparedChunk(userId: string, chunkId: string): Promise<void> {
+  await db.update(userContentProgress)
+    .set({ status: 'queued', coverage: 0, completedAt: null })
+    .where(and(
+      eq(userContentProgress.userId, userId),
+      eq(userContentProgress.chunkId, chunkId),
+      eq(userContentProgress.status, 'active'),
+    ));
+  const chunk = await db.query.contentChunks.findFirst({
+    where: eq(contentChunks.id, chunkId),
+    with: { source: true },
+  });
+  if (chunk?.source) invalidateLearnerView(userId, chunk.source.language);
+}
+
+async function prepareLesson(userId: string, chunkId: string): Promise<void> {
+  await ensureChunkDistilled(chunkId);
+  const prepared = await db.query.contentChunks.findFirst({ where: eq(contentChunks.id, chunkId) });
+  if (prepared && isLessonPrepared(prepared)) return;
+  await queueUnpreparedChunk(userId, chunkId);
+  throw new Error(
+    'Could not prepare this lesson. Try using this material again; you can keep talking.',
+  );
+}
+
 /**
  * Recompute one active chunk's coverage and, if the learner has crossed
  * the mastery threshold, advance them: mark this chunk done, activate the
@@ -152,6 +183,11 @@ export async function recomputeActiveChunkCoverage(
     with: { chunk: { with: { source: true } } },
   });
   if (!active || active.chunk.source?.language !== targetLang) return null;
+
+  if (!isLessonPrepared(active.chunk)) {
+    await queueUnpreparedChunk(userId, active.chunkId);
+    return null;
+  }
 
   const chunkVocab = await getChunkVocab(active.chunkId);
   const known = await getKnownStatus(userId, chunkVocab.map((v) => v.lexemeId));
@@ -190,6 +226,10 @@ export async function skipActiveChunk(userId: string, targetLang: string): Promi
     with: { chunk: { with: { source: true } } },
   });
   if (!active || active.chunk.source?.language !== targetLang) return null;
+  if (!isLessonPrepared(active.chunk)) {
+    await queueUnpreparedChunk(userId, active.chunkId);
+    return null;
+  }
 
   await advanceChunk(userId, active.chunkId);
   invalidateLearnerView(userId, targetLang);
@@ -207,6 +247,10 @@ export async function advanceChunk(userId: string, chunkId: string): Promise<voi
   const now = new Date();
   const chunk = await db.query.contentChunks.findFirst({ where: eq(contentChunks.id, chunkId) });
   if (!chunk) return;
+  if (!isLessonPrepared(chunk)) {
+    await queueUnpreparedChunk(userId, chunkId);
+    return;
+  }
 
   await db.update(userContentProgress)
     .set({ status: 'done', completedAt: now })
@@ -223,12 +267,9 @@ export async function advanceChunk(userId: string, chunkId: string): Promise<voi
   });
   if (existing?.status === 'active' || existing?.status === 'done') return;
 
-  // Best-effort: distill before activating so the very next prompt build
-  // has a real card, not a null one — but never let a distillation hiccup
-  // block advancing the pointer (ensureChunkDistilled swallows its own
-  // errors; this call is itself already off the live-turn response path,
-  // called fire-and-forget from tutor-event-driven.ts).
-  await ensureChunkDistilled(next.id);
+  // A failed next lesson stays available for retry, without an active null
+  // card or mastery evidence. The completed current lesson remains earned.
+  await prepareLesson(userId, next.id);
 
   if (existing) {
     await db.update(userContentProgress)
@@ -259,10 +300,14 @@ export interface PlacementResult {
  * time; the rest queue in order behind the one active chunk.
  *
  * Idempotent: re-running for a user who already has progress rows for this
- * source only touches chunks that don't have a row yet (existing
- * active/done state is left alone — this is a placement pass, not a reset).
+ * source preserves earned rows and resumes the first queued chunk when
+ * there is no active lesson (including after failed next-lesson preparation).
  */
-export async function placeUserInSource(userId: string, sourceId: string): Promise<PlacementResult[]> {
+export async function placeUserInSource(
+  userId: string,
+  sourceId: string,
+  options: { startingPoint?: 'beginning' } = {},
+): Promise<PlacementResult[]> {
   const chunks = await db.query.contentChunks.findMany({
     where: eq(contentChunks.sourceId, sourceId),
     orderBy: [asc(contentChunks.ord)],
@@ -273,6 +318,52 @@ export async function placeUserInSource(userId: string, sourceId: string): Promi
     where: and(eq(userContentProgress.userId, userId), inArray(userContentProgress.chunkId, chunks.map((c) => c.id))),
   });
   const existingByChunk = new Map(existingProgress.map((p) => [p.chunkId, p]));
+
+  // Optional intake and course exposure supply no mastery evidence. Start at
+  // the beginning, or resume the last active unfinished part, without scoring
+  // vocabulary. Existing observed progress is preserved.
+  if (options.startingPoint === 'beginning') {
+    const unfinished = chunks.filter((chunk) => {
+      const status = existingByChunk.get(chunk.id)?.status;
+      return status !== 'done' && status !== 'skipped';
+    });
+    const target =
+      unfinished.find((chunk) => existingByChunk.get(chunk.id)?.status === 'active') ??
+      [...unfinished].sort(
+        (a, b) =>
+          (existingByChunk.get(b.id)?.activatedAt?.getTime() ?? 0) -
+          (existingByChunk.get(a.id)?.activatedAt?.getTime() ?? 0),
+      )[0];
+    if (target) {
+      // Prepare the lesson card the tutor will actually use. This is content
+      // preparation, not learner vocabulary seeding or a mastery assessment.
+      await prepareLesson(userId, target.id);
+      await retireActiveChunksExcept(userId, target.id);
+    }
+    const now = new Date();
+    for (const chunk of chunks) {
+      const existing = existingByChunk.get(chunk.id);
+      if (!existing) {
+        await db.insert(userContentProgress)
+          .values({
+            userId, chunkId: chunk.id,
+            status: chunk.id === target?.id ? 'active' : 'queued',
+            coverage: 0, activatedAt: chunk.id === target?.id ? now : null,
+          })
+          .onConflictDoNothing();
+      } else if (chunk.id === target?.id && existing.status !== 'active') {
+        await db.update(userContentProgress).set({ status: 'active', activatedAt: now })
+          .where(and(eq(userContentProgress.userId, userId), eq(userContentProgress.chunkId, chunk.id)));
+      }
+    }
+    return chunks.map((chunk) => ({
+      chunkId: chunk.id, ord: chunk.ord,
+      coverage: existingByChunk.get(chunk.id)?.coverage ?? 0,
+      status: (chunk.id === target?.id
+        ? 'active'
+        : existingByChunk.get(chunk.id)?.status ?? 'queued') as PlacementResult['status'],
+    }));
+  }
 
   // Retire any chunk still marked active in a DIFFERENT source — "active"
   // is meant to be a single pointer (readLearnerView's activeChunk query
@@ -297,6 +388,22 @@ export async function placeUserInSource(userId: string, sourceId: string): Promi
   for (const chunk of chunks) {
     const already = existingByChunk.get(chunk.id);
     if (already) {
+      if (already.status === 'active') await prepareLesson(userId, chunk.id);
+      if (already.status === 'queued' && !placedActive) {
+        // A failed advance or source switch can leave only queued rows.
+        // Resume that lesson without recomputing or overwriting earned history.
+        await prepareLesson(userId, chunk.id);
+        await db.update(userContentProgress)
+          .set({ status: 'active', activatedAt: now })
+          .where(and(
+            eq(userContentProgress.userId, userId),
+            eq(userContentProgress.chunkId, chunk.id),
+            eq(userContentProgress.status, 'queued'),
+          ));
+        placedActive = true;
+        results.push({ chunkId: chunk.id, ord: chunk.ord, coverage: already.coverage, status: 'active' });
+        continue;
+      }
       results.push({ chunkId: chunk.id, ord: chunk.ord, coverage: already.coverage, status: already.status as any });
       continue;
     }
@@ -321,7 +428,7 @@ export async function placeUserInSource(userId: string, sourceId: string): Promi
     // require distilling each chunk along the way (coverage can't be
     // known without vocab), but that walk is bounded by how much the
     // learner already knows, not by total book length.
-    await ensureChunkDistilled(chunk.id);
+    await prepareLesson(userId, chunk.id);
     const chunkVocab = await getChunkVocab(chunk.id);
     const known = await getKnownStatus(userId, chunkVocab.map((v) => v.lexemeId));
     const coverage = computeCoverage(chunkVocab, known);
@@ -414,7 +521,7 @@ export async function listSourceChunks(userId: string, sourceId: string): Promis
 
   return chunks.map((c) => {
     const progress = progressByChunk.get(c.id);
-    const distilled = c.distilledAt !== null;
+    const distilled = isLessonPrepared(c);
     // A visited chunk's stored coverage can be stale between sessions
     // (only recomputeActiveChunkCoverage refreshes the ACTIVE row, mid-
     // session) — recomputing here instead of trusting the stored value
@@ -471,12 +578,11 @@ export async function activateChunk(userId: string, chunkId: string): Promise<{ 
   });
   if (!chunk) return null;
 
-  await retireActiveChunksExcept(userId, chunkId);
-
   // An explicit jump — the learner picked this chunk by name, so
   // distilling it (unlike the "don't look ahead" restraint in
   // placeUserInSource) is exactly the material they're about to use.
-  await ensureChunkDistilled(chunkId);
+  await prepareLesson(userId, chunkId);
+  await retireActiveChunksExcept(userId, chunkId);
 
   const chunkVocab = await getChunkVocab(chunkId);
   const known = await getKnownStatus(userId, chunkVocab.map((v) => v.lexemeId));

@@ -1,43 +1,149 @@
-/* Design tokens for the LingLang mobile UI.
-   2026-07-17: swapped the old cream-plus-burnt-orange brand palette for
-   aliases onto the HeroUI theme (neutral gray plus blue) so the legacy
-   app.css rules that still read the ll- names match HeroUI components
-   instead of clashing with them. good/bad/new/teal kept as-is. */
+/* SPDX-FileCopyrightText: 2025 LiveKit, Inc.
+ * SPDX-License-Identifier: Apache-2.0 */
+@import 'tailwindcss';
+@import '@heroui/styles';
 
-@import "tailwindcss";
-@import "@heroui/styles";
-
-:root,
-[data-theme="dark"] {
-  --bg: var(--background);
-  --bg-radial: var(--background-secondary);
-  --ll-surface: var(--surface);
-  --surface2: var(--surface-secondary);
-  --surface3: var(--surface-tertiary);
-  --ll-border: var(--border);
-  --border-soft: var(--separator);
-  --text: var(--foreground);
-  --text-dim: var(--muted);
-  --text-faint: color-mix(in oklab, var(--muted) 65%, transparent);
-  --ll-accent: var(--accent);
-  --accent-border: color-mix(in oklab, var(--accent) 32%, transparent);
-  --good: #79b878;
-  --good-soft: rgba(121, 184, 120, .1);
-  --good-border: rgba(121, 184, 120, .24);
-  --bad: #e2695c;
-  --bad-soft: rgba(226, 105, 92, .1);
-  --new: #e0b23f;
-  --teal: #5fb8ad;
-  --teal-soft: rgba(95, 184, 173, .1);
-  --teal-border: rgba(95, 184, 173, .24);
-  --ll-overlay: var(--backdrop);
-  --shadow: 0 8px 26px rgba(0, 0, 0, .4);
-  --scrim: linear-gradient(to top, var(--bg) 65%, transparent);
+@font-face {
+  font-family: 'Hauora';
+  src: url('/fonts/Hauora-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Hauora';
+  src: url('/fonts/Hauora-SemiBold.ttf') format('truetype');
+  font-weight: 500 800;
+  font-display: swap;
 }
 
-[data-theme="light"] {
+:root,
+[data-theme='light'] {
+  /* Graphite greys: paper workspace, white surfaces, ink text. */
+  --background: #eceef3;
+  --background-secondary: #e3e6ec;
+  --foreground: #16171d;
+  --surface: #ffffff;
+  --surface-foreground: #16171d;
+  --surface-secondary: #eef0f3;
+  --surface-secondary-foreground: #16171d;
+  --surface-tertiary: #e4e7ec;
+  --surface-tertiary-foreground: #16171d;
+  --overlay: #ffffff;
+  --overlay-foreground: #16171d;
+  --field-background: #ffffff;
+  --field-foreground: #16171d;
+  --field-placeholder: #5c616e;
+  --muted: #454956;
+  --border: #bcc2cd;
+  --separator: #d6dae1;
+  --default: #e9ebef;
+  --default-foreground: #16171d;
+  /* --accent is the text-safe coral (AA on paper and white). The vivid
+   * --coral below is a FILL colour only and always carries ink text. */
+  --accent: #bf3f1f;
+  --accent-foreground: #ffffff;
+  --accent-soft: #ffe9e1;
+  --accent-soft-foreground: #9c3115;
+  --focus: #bf3f1f;
+  --coral: #ff6a45;
+  --coral-hi: #ff855f;
+  --coral-lo: #e9502b;
+  --on-coral: #1b1c22;
+  --amber: #ffb547;
+  --amber-soft: #fff1da;
+  --amber-foreground: #855000;
+  --success: #397963;
+  --danger: #bf3e4b;
+  --danger-foreground: #ffffff;
+  --good: #2f7259;
+  --good-soft: #e6f3ec;
+  --good-border: #c2dccd;
+  --bad: #b93645;
+  --bad-soft: #fbecef;
+  --new: #855000;
+  --teal: #2e7479;
+  --teal-soft: #e7f2f3;
+  --teal-border: #c1dde0;
+  --backdrop: #14151c99;
+  --shadow: 0 1px 2px #16171d0f, 0 14px 36px -12px #16171d2e;
+  /* The rail (desktop sidebar, mobile deck) and the call console are
+   * graphite hardware in both themes; content is paper. */
+  --rail: #16171d;
+  --rail-2: #2b2d39;
+  --rail-3: #383b4a;
+  --rail-border: #3d4050;
+  --rail-text: #f3f4f7;
+  --rail-muted: #c3c7d2;
+  --rail-focus: #ff9a7b;
+  --rail-good: #8fd6b5;
+  --rail-bad: #ffa3ad;
+  --console-shadow: 0 1px 0 #ffffff14 inset, 0 18px 40px -14px #16171d8c;
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  --background: #111217;
+  --background-secondary: #17181e;
+  --foreground: #f6f7fa;
+  --surface: #1f2128;
+  --surface-foreground: #f6f7fa;
+  --surface-secondary: #282b34;
+  --surface-secondary-foreground: #f6f7fa;
+  --surface-tertiary: #323642;
+  --surface-tertiary-foreground: #f6f7fa;
+  --overlay: #22252d;
+  --overlay-foreground: #f6f7fa;
+  --field-background: #1f2128;
+  --field-foreground: #f6f7fa;
+  --field-placeholder: #a3a8b5;
+  --muted: #bcc1cd;
+  --border: #4b5060;
+  --separator: #363a46;
+  --default: #282b34;
+  --default-foreground: #f6f7fa;
+  --accent: #ff8e6c;
+  --accent-foreground: #1b1c22;
+  --accent-soft: #3b2620;
+  --accent-soft-foreground: #ffae94;
+  --focus: #ff8e6c;
+  --coral: #ff7650;
+  --coral-hi: #ff8f68;
+  --coral-lo: #e85a35;
+  --on-coral: #1b1c22;
+  --amber: #ffbe5c;
+  --amber-soft: #3a2e18;
+  --amber-foreground: #ffcb7d;
+  --success: #92c7af;
+  --danger: #f096a0;
+  --danger-foreground: #1b1c22;
+  --good: #92c7af;
+  --good-soft: #223930;
+  --good-border: #3c5c4e;
+  --bad: #f096a0;
+  --bad-soft: #3c2930;
+  --new: #ffcb7d;
+  --teal: #80c0c7;
+  --teal-soft: #26383c;
+  --teal-border: #35565b;
+  --backdrop: #07080bb8;
+  --shadow: 0 1px 0 #ffffff0a inset, 0 16px 40px -12px #00000080;
+  --rail: #0f1014;
+  --rail-2: #1c1e25;
+  --rail-3: #2a2d38;
+  --rail-border: #2a2d38;
+  --rail-text: #f6f7fa;
+  --rail-muted: #bcc1cd;
+  --rail-focus: #ff9a7b;
+  --rail-good: #8fd6b5;
+  --rail-bad: #ffa3ad;
+  --console-shadow: 0 1px 0 #ffffff1a inset, 0 0 0 1px #ffffff0f, 0 18px 40px -14px #000000b3;
+  color-scheme: dark;
+}
+
+:root,
+[data-theme] {
   --bg: var(--background);
-  --bg-radial: var(--background-secondary);
+  --bg-radial: var(--background);
   --ll-surface: var(--surface);
   --surface2: var(--surface-secondary);
   --surface3: var(--surface-tertiary);
@@ -45,19 +151,33 @@
   --border-soft: var(--separator);
   --text: var(--foreground);
   --text-dim: var(--muted);
-  --text-faint: color-mix(in oklab, var(--muted) 55%, transparent);
+  --text-faint: var(--muted);
   --ll-accent: var(--accent);
-  --accent-border: color-mix(in oklab, var(--accent) 30%, transparent);
-  --good: #3d8a44;
-  --good-soft: rgba(61, 138, 68, .08);
-  --good-border: rgba(61, 138, 68, .22);
-  --bad: #c14b3d;
-  --bad-soft: rgba(193, 75, 61, .08);
-  --new: #a6790f;
-  --teal: #2c887d;
-  --teal-soft: rgba(44, 136, 125, .08);
-  --teal-border: rgba(44, 136, 125, .22);
+  --accent-border: color-mix(in srgb, var(--accent) 32%, transparent);
   --ll-overlay: var(--backdrop);
-  --shadow: 0 8px 22px rgba(40, 30, 20, .14);
   --scrim: linear-gradient(to top, var(--bg) 65%, transparent);
+  --radius: 0.5rem;
+  --field-radius: 0.75rem;
+  /* Type roles. Display falls back to the bundled UI face when offline. */
+  --font-ui: 'Hauora', 'Golos Text', system-ui, -apple-system, sans-serif;
+  --font-display: 'Bricolage Grotesque', 'Hauora', 'Golos Text', system-ui, sans-serif;
+  /* Shape roles: capsules for things you press, soft squares for things that hold. */
+  --shape-key: 999px;
+  --shape-field: 14px;
+  --shape-tile: 16px;
+  --shape-panel: 22px;
+  --ease-key: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Motion. Three durations and two easings; every animation uses these.
+   * --ease-spring overshoots slightly (CSS linear()); browsers without it
+   * simply do not animate. All motion is removed under prefers-reduced-motion
+   * (styles/motion.css). */
+  --dur-fast: 120ms;
+  --dur-base: 220ms;
+  --dur-slow: 420ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: linear(
+    0, 0.009, 0.035 2.1%, 0.141 4.4%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121,
+    1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%,
+    0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1
+  );
 }

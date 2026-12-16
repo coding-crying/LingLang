@@ -1,16 +1,14 @@
 /**
- * Comprehensible-input controller — how much of the tutor's speech should
- * be in the target language vs the learner's native language.
- *
- * 2026-07-02: born from a live session where the tutor walled an A1
- * learner in full-paragraph Russian, complied for one turn when they
- * complained in English, then reverted. Nothing in the prompt stack said
- * anything about language mix, and (session-long lesson) standing prose
- * doesn't bind the conversation model anyway. So this is a feedback
- * controller: a level-derived target share, a per-reply measurement of
- * what the tutor actually spoke, and a tail line rebuilt every turn that
- * escalates with the measured number when the tutor overshoots.
+ * Language support defaults and script-share telemetry. Learner requests and
+ * comprehension signals govern support; measured script share is not itself
+ * evidence that a learner understood or failed to understand a reply.
+ * These presentation helpers do not award proficiency or change SRS scoring.
  */
+
+/** CEFR independent/proficient users need no beginner default. */
+export function isIndependentLevel(level: string): boolean {
+  return /^(b1|b2|c1|c2)$/i.test(level);
+}
 
 /** Target-language share of tutor speech by CEFR level. */
 export function targetShareForLevel(level: string): number {
@@ -26,7 +24,8 @@ export function targetShareForLevel(level: string): number {
 
 /**
  * Cap for learners we have almost no grading evidence on (fewer than 5
- * review logs → recentSuccess is null). Even a self-reported A2 starts
+ * review logs → recentSuccess is null). Applies below B1 only: a selected
+ * independent level must not be erased by missing review history. A2 starts
  * mostly-native and earns immersion — knowing vocabulary and following
  * spoken sentences are different skills, and the cost of starting too
  * easy is one slightly slow session; the cost of starting too hard is
@@ -49,7 +48,9 @@ export interface MixTargetInputs {
 
 export function computeTargetShare(inputs: MixTargetInputs): number {
   let share = targetShareForLevel(inputs.userLevel);
-  if (inputs.recentSuccess === null) share = Math.min(share, NEW_LEARNER_SHARE_CAP);
+  if (inputs.recentSuccess === null && !isIndependentLevel(inputs.userLevel)) {
+    share = Math.min(share, NEW_LEARNER_SHARE_CAP);
+  }
   share -= inputs.throttleNotches * THROTTLE_STEP;
   return Math.max(MIN_SHARE, share);
 }
@@ -120,46 +121,180 @@ export function findForeignScriptChar(text: string, targetIso: string): string |
   return null;
 }
 
-/** Overshoot margin beyond which the tail line escalates to a hard corrective. */
-const OVERSHOOT_MARGIN = 0.25;
-/** Undershoot margin (only enforced for immersion-level learners). */
-const UNDERSHOOT_MARGIN = 0.3;
+
 
 export interface MixLineInputs {
+  /** Pedagogical starting point, not evidence-backed proficiency. */
+  teachingLevel?: string;
+  /** Preserve the existing distress/support path regardless of starting point. */
+  needsSupport?: boolean;
   targetShare: number;
   /** Measured share of the tutor's previous reply, or null if unmeasurable. */
   lastMeasuredShare: number | null;
   targetLanguage: string; // "Russian"
   nativeLanguage: string; // "English"
+  /** Explicit session-local learner request to stay in the target language. */
+  targetOnly?: boolean;
 }
 
-/**
- * The per-turn tail line. Normal form states the mix concretely for the
- * current band; when the last reply overshot the target badly, it becomes
- * a hard corrective carrying the measured percentage — a computed number,
- * not a request, per the pattern that actually binds this model.
- */
-export function buildMixLine(inputs: MixLineInputs): string {
-  const { targetShare, lastMeasuredShare, targetLanguage, nativeLanguage } = inputs;
+export type LanguageUsePreference = 'target_only' | 'native_help';
 
-  if (lastMeasuredShare !== null && lastMeasuredShare > targetShare + OVERSHOOT_MARGIN) {
-    const pct = Math.round(lastMeasuredShare * 100);
-    return `Your last reply was ${pct}% ${targetLanguage} — far too much for this learner; they understood little of it. This turn, speak ${nativeLanguage}. Keep ${targetLanguage} to the specific words you are teaching, each followed immediately by its ${nativeLanguage} meaning.`;
+export interface LanguageUsePreferenceInputs {
+  targetLanguage: string;
+  nativeLanguage: string;
+}
+
+const LANGUAGE_ALIASES: Record<string, string[]> = {
+  'mandarin chinese': ['中文', '汉语', '普通话'],
+  mandarin: ['中文', '汉语', '普通话'],
+  chinese: ['中文', '汉语', '普通话'],
+  english: ['英语', '英文'],
+};
+
+function languagePattern(language: string): RegExp | null {
+  const normalized = language
+    .toLowerCase()
+    .replace(/\b(?:chinese|language)\b/g, '')
+    .trim();
+  const aliasKey = language.toLowerCase().trim();
+  const parts = [language.toLowerCase(), normalized, ...(LANGUAGE_ALIASES[aliasKey] ?? [])]
+    .flatMap((value) => value.split(/\s+/))
+    .filter((value, index, all) => value.length >= 2 && all.indexOf(value) === index)
+    .map((value) => {
+      const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return /[a-z0-9]/i.test(value) ? `\\b${escaped}\\b` : escaped;
+    });
+  if (parts.length === 0) return null;
+  return new RegExp(`(?:${parts.join('|')})`, 'i');
+}
+
+export function detectLanguageUsePreference(
+  text: string,
+  inputs: LanguageUsePreferenceInputs,
+): LanguageUsePreference | null {
+  const normalized = text.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!normalized) return null;
+
+  const target = languagePattern(inputs.targetLanguage);
+  const native = languagePattern(inputs.nativeLanguage);
+  const targetNamed = target ? target.test(normalized) : false;
+  const nativeNamed = native ? native.test(normalized) : false;
+
+  // Explicit polarity/requests outrank a mention of target-language practice.
+  // In particular, "don't use English" must never clear Mandarin-only.
+  if (nativeNamed && native) {
+    const avoidNative = new RegExp(
+      `(?:\\b(?:don't|do not|stop)\\s+(?:use|using|speak|speaking|explain|translate|repeat)\\b.{0,24}|\\b(?:no|without)\\s+|(?:不要|别|別).{0,8}(?:用|说|說|解释|解釋|重复|重複|翻译|翻譯).{0,8})${native.source}`,
+      'i',
+    );
+    if (avoidNative.test(normalized)) return 'target_only';
+    const requestNative = new RegExp(
+      `(?:\\b(?:explain|translate|switch|tell|help)\\b.{0,48}|\\b(?:say|use)\\b.{0,24}|(?:请|請|用).{0,8})${native.source}|${native.source}\\s+please\\b`,
+      'i',
+    );
+    if (requestNative.test(normalized)) return 'native_help';
+    // "No, just English and French": naming both languages under only/just
+    // keeps the session within the pair; it is not a target-only request.
+    // (learner 2026-11-29, call example: this flipped French-only and the
+    // anchor then withheld English while they asked what words meant.)
+    if (targetNamed && !new RegExp(`\\bnot\\s+(?:in\\s+)?${native.source}`, 'i').test(normalized)) {
+      return null;
+    }
   }
 
   if (
-    lastMeasuredShare !== null &&
-    targetShare >= 0.6 &&
-    lastMeasuredShare < targetShare - UNDERSHOOT_MARGIN
+    targetNamed &&
+    /\b(?:only|just|all|entirely|exclusively)\b/.test(normalized) &&
+    !/\b(?:not|don't|do not|stop)\b.{0,24}\b(?:only|just|all|entirely|exclusively)\b/.test(
+      normalized,
+    )
   ) {
-    return `Your last reply was almost all ${nativeLanguage}. This learner can handle more — hold the conversation in ${targetLanguage}, dropping to ${nativeLanguage} only when they are clearly lost.`;
+    return 'target_only';
+  }
+  if (
+    targetNamed &&
+    /(?:只用|只说|只講|只讲|全程用|全部用|不要用|别用|別用).{0,12}(?:中文|汉语|普通话|英语|英文)|(?:中文|汉语|普通话).{0,8}(?:只|全程|全部)/.test(
+      normalized,
+    )
+  ) {
+    return 'target_only';
+  }
+  if (
+    targetNamed &&
+    (/\b(?:let'?s|can we|could we|may we|please|i(?:'d| would)? like to|i want to)\b.{0,60}\b(?:do|have|try|start|practice|speak|talk|chat|converse|conversation)\b/.test(
+      normalized,
+    ) ||
+      /\b(?:conversation|practice|speaking|chat|talk)\b.{0,24}\bplease\b/.test(normalized))
+  ) {
+    return 'target_only';
+  }
+  if (
+    targetNamed &&
+    /\b(?:no|without|don't use|do not use|stop using)\s+(?:english|my native|native)\b/.test(
+      normalized,
+    )
+  ) {
+    return 'target_only';
+  }
+  if (
+    /\b(?:target language|the language)\s+only\b/.test(normalized) ||
+    /\b(?:no|without)\s+(?:english|my native|native)\b/.test(normalized)
+  ) {
+    return 'target_only';
   }
 
-  if (targetShare < 0.35) {
-    return `Speak ${nativeLanguage}, not ${targetLanguage}. Bring in ${targetLanguage} only for the words and phrases you are teaching — one at a time, each followed immediately by its ${nativeLanguage} meaning. Never say a full ${targetLanguage} sentence they haven't already understood piece by piece.`;
+  if (
+    nativeNamed &&
+    (/\b(?:explain|say|tell|help|translate|switch|use|in)\b/.test(normalized) ||
+      /(?:解释|說|说|翻译|翻譯|用).{0,8}(?:英语|英文)/.test(normalized))
+  ) {
+    return 'native_help';
   }
-  if (targetShare < 0.65) {
-    return `Mix languages: frame and explain in ${nativeLanguage}, and carry the exchanges you know they can follow in ${targetLanguage}. Never stack two ${targetLanguage} sentences in a row without checking they followed the first.`;
+  if (/\b(?:in english|use english|explain in my native|native language help)\b/.test(normalized)) {
+    return 'native_help';
+  }
+
+  return null;
+}
+
+/**
+ * Session-local support note for a processor difficulty_adjustment trigger.
+ * Must agree with the language anchor: inside an explicit target-only
+ * session, "easier" means simpler target language, not a native switch.
+ */
+export function buildSupportNudge(
+  direction: 'easier' | 'harder',
+  inputs: { targetLanguage: string; targetOnly?: boolean },
+): string {
+  if (direction === 'harder') {
+    return 'For the current exchange, offer a more challenging response within their topic. Follow their next request; this does not change their level.';
+  }
+  return inputs.targetOnly
+    ? `For the current exchange, simplify the wording in ${inputs.targetLanguage}. Follow their next request; this does not change their level.`
+    : 'For the current exchange, simplify the wording and offer brief native-language help if wanted. Follow their next request; this does not change their level.';
+}
+
+/**
+ * Presentation-only language support. Script share is telemetry, not evidence
+ * of comprehension: a short successful target-language reply can be 100%.
+ * Learner requests and actual support signals outrank the default band.
+ */
+export function buildMixLine(inputs: MixLineInputs): string {
+  const { targetShare, targetLanguage, nativeLanguage, targetOnly } = inputs;
+
+  if (targetOnly) {
+    return `The learner explicitly requested ${targetLanguage}-only. Do not switch to ${nativeLanguage} because of level, mistakes, hesitation, measured language share, or [COACH] defaults. If meaning breaks, simplify in ${targetLanguage}; use ${nativeLanguage} only if they explicitly ask for it.`;
+  }
+
+
+  if (inputs.teachingLevel === 'a2' && !inputs.needsSupport) {
+    return `Use a short, meaningful ${targetLanguage} sentence or question, with ${nativeLanguage} help as needed. Do not restart isolated-word basics merely because review history is missing. Follow the learner's latest request and simplify when comprehension breaks.`;
+  }
+  if ((inputs.teachingLevel === 'a2' && inputs.needsSupport) || targetShare < 0.35) {
+    return `Speak ${nativeLanguage} by default. Use at most one short ${targetLanguage} word or phrase this turn, and give its ${nativeLanguage} meaning immediately. Never answer with a paragraph in ${targetLanguage}. If they look confused, stay in ${nativeLanguage} and make the next move easy.`;
+  }
+  if (targetShare < 0.6) {
+    return `Keep the conversation in ${nativeLanguage} unless a small ${targetLanguage} moment earns its place. Use at most one short ${targetLanguage} sentence or phrase per turn, followed immediately by ${nativeLanguage} meaning. Never stack two unexplained ${targetLanguage} sentences. The learner should understand the point and get an easy reply opportunity.`;
   }
   if (targetShare < 0.85) {
     return `Speak mostly ${targetLanguage}, in simple short sentences. Switch to ${nativeLanguage} the moment they show signs of not following.`;

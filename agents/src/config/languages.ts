@@ -1,6 +1,7 @@
 // Language configuration for multi-language support
 // Persona is now DB-driven (user_persona table) — see lib/persona.ts.
 // To add a language: add an entry here. No persona string needed.
+import { LANGUAGE_CATALOG, independentSpeechSupported, isBetaLanguage } from './language-catalog.js';
 
 export interface LanguageConfig {
   // Metadata
@@ -47,7 +48,7 @@ export interface LanguageConfig {
 export const LANGUAGES: Record<string, LanguageConfig> = {
   en: {
     code: 'en',
-    name: 'English (Power Vocabulary)',
+    name: 'English',
     nativeName: 'English',
     nativeLanguage: 'English',
 
@@ -215,6 +216,27 @@ export const LANGUAGES: Record<string, LanguageConfig> = {
     },
   },
 
+  nl: {
+    code: 'nl',
+    name: 'Dutch',
+    nativeName: 'Nederlands',
+    nativeLanguage: 'English',
+    stt: { language: 'Dutch' },
+    tts: {
+      // Multilingual cloud voice; local services use the existing generic
+      // reference, not an invented Dutch clone file.
+      voice: 'Eric',
+      mossVoice: 'english_prompt',
+      omnivoiceVoice: 'auto',
+      omnivoiceLanguage: 'nl',
+      geminiVoice: 'Aoede',
+      speed: 1.0,
+    },
+    // Keep the existing dynamic Dutch configuration's teaching default.
+    pedagogy: { targetLanguageRatio: 0.6 },
+    prompts: { greeting: 'Hallo! Ready to practice Dutch?' },
+  },
+
   zh: {
     code: 'zh',
     name: 'Mandarin Chinese',
@@ -268,15 +290,26 @@ export const LANGUAGES: Record<string, LanguageConfig> = {
 }
 
 export function getLanguageConfig(code: string): LanguageConfig {
-  const config = LANGUAGES[code]
+  const config = Object.hasOwn(LANGUAGES, code) ? LANGUAGES[code] : undefined
   if (!config) {
     throw new Error(`Unsupported language: ${code}. Supported: ${Object.keys(LANGUAGES).join(', ')}`)
   }
   return config
 }
 
-export function getSupportedLanguages(): LanguageConfig[] {
-  return Object.values(LANGUAGES)
+export function withPortugueseVariety(config: LanguageConfig, variety: 'pt-PT' | 'pt-BR'): LanguageConfig {
+  if (config.code !== 'pt' || variety === 'pt-PT') return config;
+  return { ...config, name: 'Brazilian Portuguese', nativeName: 'Português Brasileiro' };
+}
+
+export function getSupportedLanguages(): Array<LanguageConfig & { beta: boolean; realtimeOnly: boolean; independentSpeechSupported: boolean }> {
+  return Object.keys(LANGUAGE_CATALOG).map(code => ({
+    ...resolveLanguageConfig(code)!,
+    ...(code === 'pt' ? { name: 'Portuguese', nativeName: 'Português' } : {}),
+    beta: isBetaLanguage(code),
+    realtimeOnly: isRealtimeOnlyLanguage(code),
+    independentSpeechSupported: independentSpeechSupported(code),
+  })).sort((a, b) => a.name.localeCompare(b.name, 'en'))
 }
 
 /**
@@ -297,13 +330,15 @@ export function getSupportedLanguages(): LanguageConfig[] {
  * prompt that reads oddly.
  */
 export function nativeLanguageName(code: string): string {
-  const known = LANGUAGES[code] || DYNAMIC_LANGUAGES[code]
+  // Evidence/SRS use shared pt keys; only session config carries the chosen variety.
+  if (code === 'pt') return 'Portuguese';
+  const known = resolveLanguageConfig(code)
   // A curated `name` is a product label, not purely a language name — 'en'
   // is "English (Power Vocabulary)". The parenthetical is meaningless to a
   // grading model and actively confusing in a sentence like "identify the
   // ${name} words", so trailing parentheticals come off. Genuine
-  // qualifiers stay: "European Portuguese" is what we want a prompt to say.
-  if (known) return known.name.replace(/\s*\([^)]*\)\s*$/, '')
+  // qualifiers stay unless the shared data key covers multiple teaching varieties.
+  if (known) return Object.hasOwn(LANGUAGES, code) ? known.name.replace(/\s*\([^)]*\)\s*$/, '') : known.name
   console.warn(`[languages] no name for "${code}" — prompts will use the raw code`)
   return code
 }
@@ -329,7 +364,7 @@ export function resolveSessionLanguage(
   code: string,
   mode: string,
 ): { config: LanguageConfig; fellBackFrom?: string } {
-  const curated = LANGUAGES[code]
+  const curated = Object.hasOwn(LANGUAGES, code) ? LANGUAGES[code] : undefined
   if (curated) return { config: curated }
   if (REALTIME_MODES.has(mode)) {
     const dynamic = resolveLanguageConfig(code)
@@ -354,7 +389,7 @@ export const SESSION_FALLBACK_LANGUAGE = 'en'
  * speech stack runs is an implementation detail, the language is the product.
  */
 export function isRealtimeOnlyLanguage(code: string): boolean {
-  return !LANGUAGES[code] && !!DYNAMIC_LANGUAGES[code]
+  return !Object.hasOwn(LANGUAGES, code) && Object.hasOwn(LANGUAGE_CATALOG, code)
 }
 
 /**
@@ -364,7 +399,7 @@ export function isRealtimeOnlyLanguage(code: string): boolean {
  * in LANGUAGES above — a dynamic language there starts fine and then has no
  * voice to speak with.
  */
-const REALTIME_MODES = new Set(['gemini', 'cloud'])
+const REALTIME_MODES = new Set(['gemini', 'qwen-realtime'])
 
 /** The same set, exported for callers reconciling a mode against a language. */
 export const REALTIME_MODE_NAMES: ReadonlySet<string> = REALTIME_MODES
@@ -379,34 +414,10 @@ export const REALTIME_MODE_NAMES: ReadonlySet<string> = REALTIME_MODES
 //
 // That's what lets the demo answer "I want to learn Japanese" instead of
 // reading out a list of six and hoping the visitor wants one of them.
-// These are NOT offered to real accounts: those run local STT/TTS, where a
-// missing voice config means a broken session rather than a working one.
-const DYNAMIC_LANGUAGES: Record<string, { name: string; nativeName: string }> = {
-  de: { name: 'German', nativeName: 'Deutsch' },
-  it: { name: 'Italian', nativeName: 'Italiano' },
-  ja: { name: 'Japanese', nativeName: '日本語' },
-  ko: { name: 'Korean', nativeName: '한국어' },
-  zh: { name: 'Mandarin Chinese', nativeName: '中文' },
-  nl: { name: 'Dutch', nativeName: 'Nederlands' },
-  pl: { name: 'Polish', nativeName: 'Polski' },
-  tr: { name: 'Turkish', nativeName: 'Türkçe' },
-  hi: { name: 'Hindi', nativeName: 'हिन्दी' },
-  vi: { name: 'Vietnamese', nativeName: 'Tiếng Việt' },
-  id: { name: 'Indonesian', nativeName: 'Bahasa Indonesia' },
-  th: { name: 'Thai', nativeName: 'ไทย' },
-  sv: { name: 'Swedish', nativeName: 'Svenska' },
-  da: { name: 'Danish', nativeName: 'Dansk' },
-  no: { name: 'Norwegian', nativeName: 'Norsk' },
-  fi: { name: 'Finnish', nativeName: 'Suomi' },
-  cs: { name: 'Czech', nativeName: 'Čeština' },
-  el: { name: 'Greek', nativeName: 'Ελληνικά' },
-  he: { name: 'Hebrew', nativeName: 'עברית' },
-  ro: { name: 'Romanian', nativeName: 'Română' },
-  hu: { name: 'Hungarian', nativeName: 'Magyar' },
-  uk: { name: 'Ukrainian', nativeName: 'Українська' },
-  bn: { name: 'Bengali', nativeName: 'বাংলা' },
-  ta: { name: 'Tamil', nativeName: 'தமிழ்' },
-}
+// These are now available to authenticated accounts too. Unconfigured local
+// speech modes are upgraded to native realtime by tutor-event-driven.ts.
+// Every new/unverified language stays Beta; labels are not provider promises.
+const DYNAMIC_LANGUAGES = LANGUAGE_CATALOG
 
 /**
  * Curated config if we have one, otherwise a synthesized config for any
@@ -414,14 +425,14 @@ const DYNAMIC_LANGUAGES: Record<string, { name: string; nativeName: string }> = 
  * recognise at all, so callers can tell the learner instead of guessing.
  */
 export function resolveLanguageConfig(code: string): LanguageConfig | null {
-  if (LANGUAGES[code]) return LANGUAGES[code]!
-  const dyn = DYNAMIC_LANGUAGES[code]
+  if (Object.hasOwn(LANGUAGES, code)) return LANGUAGES[code]!
+  const dyn = Object.hasOwn(DYNAMIC_LANGUAGES, code) ? DYNAMIC_LANGUAGES[code] : undefined
   if (!dyn) return null
   return {
     code,
     name: dyn.name,
     nativeName: dyn.nativeName,
-    nativeLanguage: 'en',
+    nativeLanguage: 'English',
     stt: { language: dyn.name },
     tts: { voice: 'auto', mossVoice: 'auto', geminiVoice: 'Aoede' },
     pedagogy: { targetLanguageRatio: 0.6 },
