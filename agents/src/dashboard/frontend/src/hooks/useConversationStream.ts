@@ -73,9 +73,14 @@
  * at all, so this ordering has not been observed — but it is not
  * structurally impossible, and no test in this file exercises it.
  */
-
-import { useCallback, useEffect, useReducer } from 'react';
+import { useCallback, useEffect, useReducer, useState } from 'react';
 import { apiEventSource } from '../lib/api';
+import {parseVisual,safeVisualImage,type VisualEvent} from '../../../../shared/teaching-visual.js';
+export type ConversationVisual = VisualEvent & {ts:number;afterTurnId:string|null};
+import {parseChatCardEvent,type ChatCardEvent} from '../../../../shared/chat-cards.js';
+/** A tool feedback card (settings change, overview, welcome, recap, navigation). */
+export type ConversationCard = ChatCardEvent & {ts:number;afterTurnId:string|null};
+import { applySrsEvent, createSrsFeedbackState, type SrsFeedbackState } from '../lib/srs-feedback';
 
 // ─── Types ───
 
@@ -84,9 +89,14 @@ export interface LexemeChip {
   form: string;
   pos: string;
   performance:
-    | 'correct' | 'correct_instant' | 'correct_struggled'
-    | 'wrong_use' | 'recall_fail' | 'native_substitution'
-    | 'correct_use' | 'scaffolded'; // legacy labels, still in old events
+    | 'correct'
+    | 'correct_instant'
+    | 'correct_struggled'
+    | 'wrong_use'
+    | 'recall_fail'
+    | 'native_substitution'
+    | 'correct_use'
+    | 'scaffolded'; // legacy labels, still in old events
   grammarRule?: { rule: string; example: string };
   pronunciation?: { stress: string; notes?: string };
 }
@@ -107,6 +117,10 @@ export interface UserTurn {
   srsUpdates: SrsUpdate[];
   hasAnalysis: boolean;
   ts: number;
+  /** True while this bubble is still being spoken — rendered dimmed/italic
+   *  and replaced in place by the finalized transcript on the same id.
+   *  Only realtime (Gemini) sessions emit partials. */
+  interim?: boolean;
 }
 
 export interface AgentTurn {
@@ -125,9 +139,12 @@ export interface RawStreamEvent {
   type: string;
   ts: number;
   data: any;
+  sessionId?: string;
 }
 
 export interface ConversationState {
+  visuals: ConversationVisual[];
+  cards: ConversationCard[];
   turns: ConversationTurn[];
   /** id of the agent turn currently mid-stream (accumulating llm.token
    *  deltas) — only used as a fallback when an event arrives without a
@@ -148,14 +165,18 @@ export interface ConversationState {
    *  deterministic function of (state, event) — that's what makes it
    *  unit-testable without a DOM. */
   nextFallbackId: number;
+  srs: SrsFeedbackState;
 }
 
 export const initialConversationState: ConversationState = {
+  visuals: [],
+  cards: [],
   turns: [],
   streamingAgentId: null,
   lastAgentId: null,
   pendingUserQueue: [],
   nextFallbackId: 0,
+  srs: createSrsFeedbackState(),
 };
 
 function findTurnIndex(turns: ConversationTurn[], id: string): number {
@@ -167,22 +188,180 @@ function numTurnSeq(data: any): number | null {
 }
 
 /**
+ * Stable per-message id from the backend, when the transport provides one.
+ * Realtime (S2S) sessions do: one generation can emit several user utterances
+ * and several assistant items that all share a turnSeq, so keying on turnSeq
+ * alone made them overwrite each other. The prefix keeps these ids from
+ * colliding with the turnSeq-derived ones. Cascaded (STT/LLM/TTS) sessions
+ * send null here and keep the turnSeq path untouched.
+ */
+function itemIdKey(data: any, prefix: 'user' | 'agent'): string | null {
+  const raw = data?.itemId;
+  return typeof raw === 'string' && raw.length > 0 ? `${prefix}-item-${raw}` : null;
+}
+
+function itemIdBase(id: string): string {
+  return id.replace(/#\d+$/, '');
+}
+
+function findInterimUserIndex(turns: ConversationTurn[], id: string): number {
+  const base = itemIdBase(id.replace(/^user-item-/, ''));
+  return turns.findIndex(
+    (turn) =>
+      turn.kind === 'user' &&
+      turn.interim &&
+      itemIdBase(turn.id.replace(/^user-item-/, '')) === base,
+  );
+}
+
+/**
+ * ConversationItemAdded can expose an internal tool result as an assistant
+ * item before the actual spoken answer. It is not learner-facing content and
+ * in realtime sessions it arrives with a different itemId, so itemId-keying
+ * alone would render it as a second bubble. Keep this narrow: only remove a
+ * leading `tool_name Result:` block, never rewrite normal tutor prose.
+ */
+function cleanAgentText(raw: unknown): string {
+  let text = String(raw ?? '')
+    .replace(/^thought\n/i, '')
+    .trim();
+  text = text.replace(/^[A-Za-z][A-Za-z0-9_-]*\s+(?:Результат|Result):[\s\S]*?\n\s*\n/i, '');
+  return text.trim();
+}
+
+/**
  * Pure merge function: applies one raw SSE event to the conversation state
  * and returns the new state. No DOM, no EventSource, no randomness — fully
  * unit-testable by feeding it a sequence of fake events.
  */
 export function applyStreamEvent(state: ConversationState, evt: RawStreamEvent): ConversationState {
   const { type, data, ts } = evt;
+  if (type !== 'session.start' && evt.sessionId && state.srs.sessionId && evt.sessionId !== state.srs.sessionId) return state;
+
+  const dataItemId = typeof data?.itemId === 'string' ? data.itemId : null;
+  const transcript = type === 'user.transcript' ? {
+    sessionId: typeof evt.sessionId === 'string' ? evt.sessionId : null,
+    itemId: dataItemId,
+    turnSeq: numTurnSeq(data),
+    text: typeof data?.text === 'string' ? data.text : '',
+  } : undefined;
+  const srs = applySrsEvent(state.srs, evt, transcript);
+  // Preserve retraction even when the legacy transcript path returns early.
+  if (type !== 'session.start' && srs !== state.srs) state = {...state, srs};
 
   switch (type) {
+    case 'teaching.visual': {
+      const card = parseVisual(data?.card);
+      if (!card || !Number.isSafeInteger(data?.id) || data.id < 1 || !Number.isSafeInteger(data?.turnSeq)) return state;
+      if (ts < state.srs.sessionStartedAt) return state;
+      const old = state.visuals.find(v => v.id === data.id);
+      const visual: ConversationVisual = {id:data.id,turnSeq:data.turnSeq,card,image:safeVisualImage(data.image),ts:old?.ts ?? ts,afterTurnId:old?.afterTurnId ?? state.turns.at(-1)?.id ?? null};
+      return {...state, visuals: old ? state.visuals.map(v=>v.id === visual.id ? visual : v) : [...state.visuals, visual].slice(-8)};
+    }
+    case 'chat.card': {
+      const event = parseChatCardEvent(data);
+      if (!event || ts < state.srs.sessionStartedAt || state.cards.some(c => c.id === event.id)) return state;
+      const card: ConversationCard = {...event, ts, afterTurnId: state.turns.at(-1)?.id ?? null};
+      return {...state, cards: [...state.cards, card].slice(-12)};
+    }
+    case 'session.start': {
+      // A worker restart is a hard transcript boundary. Do not let late
+      // events from the previous worker populate the new conversation.
+      if (typeof evt.sessionId === 'string' && evt.sessionId === state.srs.sessionId && evt.ts <= state.srs.sessionStartedAt) {
+        return state; // old session-start replay must not remount reward animations
+      }
+      return { ...initialConversationState, srs };
+    }
+
+    case 'srs.selection':
+    case 'srs.outcomes':
+    case 'srs.animation.end':
+      return srs === state.srs ? state : { ...state, srs };
+
+    case 'user.transcript.partial': {
+      // In-flight learner speech (realtime only). Upsert on the stable
+      // per-generation itemId so the bubble grows as they talk; the final
+      // `user.transcript` on the same id replaces it in place.
+      const text = typeof data?.text === 'string' ? data.text.trim() : '';
+      if (!text) return state;
+      const itemId = itemIdKey(data, 'user');
+      // No stable key → skip rather than churn fallback ids: the final
+      // transcript will create the bubble anyway.
+      if (itemId === null) return state;
+
+      const idx = findTurnIndex(state.turns, itemId);
+      const interimIdx = idx >= 0 ? idx : findInterimUserIndex(state.turns, itemId);
+      if (interimIdx >= 0) {
+        const prev = state.turns[interimIdx] as UserTurn;
+        // A late partial must never overwrite a finalized turn.
+        if (!prev.interim) return state;
+        const turns = state.turns.slice();
+        turns[interimIdx] = { ...prev, text };
+        return { ...state, turns, srs };
+      }
+
+      const turn: UserTurn = {
+        kind: 'user',
+        id: itemId,
+        turnSeq: numTurnSeq(data),
+        text,
+        lexemes: [],
+        srsUpdates: [],
+        hasAnalysis: false,
+        ts,
+        interim: true,
+      };
+      // Deliberately NOT queued for processor.analysis — the final does that.
+      return { ...state, turns: [...state.turns, turn], srs };
+    }
+
+    case 'user.transcript.rejected': {
+      // The backend may reject a phantom only after its partial was shown.
+      // Remove that provisional bubble, never finalized learner history.
+      const id = itemIdKey(data, 'user');
+      if (id === null) return state;
+      const turn = state.turns.find((t) => t.id === id);
+      if (turn?.kind !== 'user' || !turn.interim) return state;
+      return { ...state, turns: state.turns.filter((t) => t.id !== id), srs };
+    }
+
     case 'user.transcript': {
       if (!data?.text) return state;
       const turnSeq = numTurnSeq(data);
-      const id = turnSeq !== null ? `user-${turnSeq}` : `user-fallback-${state.nextFallbackId}`;
+      const itemId = itemIdKey(data, 'user');
+      const usedFallback = itemId === null && turnSeq === null;
+      const id =
+        itemId ?? (turnSeq !== null ? `user-${turnSeq}` : `user-fallback-${state.nextFallbackId}`);
 
       // Guard against duplicate creation — e.g. VAD EOU and STT FINAL both
-      // firing for the same turn with the same turnSeq.
-      if (findTurnIndex(state.turns, id) >= 0) return state;
+      // firing for the same turn with the same turnSeq. Exception: an
+      // interim bubble from `user.transcript.partial` is finalized in place.
+      const exactIdx = findTurnIndex(state.turns, id);
+      const existingIdx =
+        exactIdx >= 0 ? exactIdx : itemId !== null ? findInterimUserIndex(state.turns, id) : -1;
+      if (existingIdx >= 0) {
+        const existing = state.turns[existingIdx] as UserTurn;
+        if (existing.kind === 'user' && !existing.interim && dataItemId && existing.text !== data.text) {
+          const turns = state.turns.slice();
+          turns[existingIdx] = {...existing, text: data.text, turnSeq, lexemes: [], srsUpdates: [], hasAnalysis: false};
+          return {...state, turns, srs};
+        }
+        if (existing.kind !== 'user' || !existing.interim) return state;
+        const turns = state.turns.slice();
+        turns[existingIdx] = {
+          ...existing,
+          text: data.text,
+          turnSeq,
+          interim: false,
+          hasAnalysis: false,
+        };
+        return {
+          ...state,
+          srs,
+          turns,
+          pendingUserQueue: [...state.pendingUserQueue, existing.id],
+        };
+      }
 
       const turn: UserTurn = {
         kind: 'user',
@@ -197,9 +376,10 @@ export function applyStreamEvent(state: ConversationState, evt: RawStreamEvent):
 
       return {
         ...state,
+        srs,
         turns: [...state.turns, turn],
         pendingUserQueue: [...state.pendingUserQueue, id],
-        nextFallbackId: turnSeq !== null ? state.nextFallbackId : state.nextFallbackId + 1,
+        nextFallbackId: usedFallback ? state.nextFallbackId + 1 : state.nextFallbackId,
       };
     }
 
@@ -208,8 +388,9 @@ export function applyStreamEvent(state: ConversationState, evt: RawStreamEvent):
       const lexemes: LexemeChip[] = data?.lexemes ?? [];
       const srsUpdates: SrsUpdate[] = data?.srsUpdates ?? [];
 
-      let targetId: string | null = null;
-      if (turnSeq !== null) {
+      let targetId: string | null = itemIdKey(data, 'user');
+      if (targetId !== null && findTurnIndex(state.turns, targetId) < 0) targetId = null;
+      if (targetId === null && turnSeq !== null) {
         const candidate = `user-${turnSeq}`;
         if (findTurnIndex(state.turns, candidate) >= 0) targetId = candidate;
       }
@@ -232,6 +413,7 @@ export function applyStreamEvent(state: ConversationState, evt: RawStreamEvent):
 
       return {
         ...state,
+        srs,
         turns,
         pendingUserQueue: state.pendingUserQueue.filter((qid) => qid !== targetId),
       };
@@ -239,9 +421,10 @@ export function applyStreamEvent(state: ConversationState, evt: RawStreamEvent):
 
     case 'llm.token': {
       const turnSeq = numTurnSeq(data);
+      const itemId = itemIdKey(data, 'agent');
 
       if (data?.isEnd) {
-        const id = turnSeq !== null ? `agent-${turnSeq}` : state.streamingAgentId;
+        const id = itemId ?? (turnSeq !== null ? `agent-${turnSeq}` : state.streamingAgentId);
         if (!id) return { ...state, streamingAgentId: null };
         const idx = findTurnIndex(state.turns, id);
         if (idx < 0) return { ...state, streamingAgentId: null };
@@ -257,7 +440,11 @@ export function applyStreamEvent(state: ConversationState, evt: RawStreamEvent):
       }
 
       if (!data?.text) return state;
-      const id = turnSeq !== null ? `agent-${turnSeq}` : (state.streamingAgentId ?? `agent-fallback-${state.nextFallbackId}`);
+      const id =
+        itemId ??
+        (turnSeq !== null
+          ? `agent-${turnSeq}`
+          : (state.streamingAgentId ?? `agent-fallback-${state.nextFallbackId}`));
       const idx = findTurnIndex(state.turns, id);
 
       if (idx >= 0) {
@@ -273,21 +460,38 @@ export function applyStreamEvent(state: ConversationState, evt: RawStreamEvent):
         turns: [...state.turns, turn],
         streamingAgentId: id,
         lastAgentId: id,
-        nextFallbackId: turnSeq !== null ? state.nextFallbackId : state.nextFallbackId + 1,
+        nextFallbackId:
+          itemId !== null || turnSeq !== null ? state.nextFallbackId : state.nextFallbackId + 1,
       };
     }
 
     case 'agent.reply': {
       if (!data?.text) return state;
-      const text = String(data.text).replace(/^thought\n/i, '').trim();
+      const text = cleanAgentText(data.text);
       if (!text) return state;
 
       const turnSeq = numTurnSeq(data);
-      // Primary path: turnSeq-derived id, stable across isEnd. Fallback
-      // path (no turnSeq): prefer the currently-streaming turn if there is
-      // one, else the last-known agent turn (which survives isEnd) — this
-      // mirrors the turnSeq fix for events that predate turnSeq.
-      const id = turnSeq !== null ? `agent-${turnSeq}` : (state.streamingAgentId ?? state.lastAgentId);
+      const itemId = itemIdKey(data, 'agent');
+      // Primary path: itemId (realtime) or turnSeq-derived id, both stable
+      // across isEnd. Fallback path (neither): prefer the currently-streaming
+      // turn if there is one, else the last-known agent turn (which survives
+      // isEnd) — this mirrors the turnSeq fix for events that predate turnSeq.
+      const id =
+        itemId ??
+        (turnSeq !== null ? `agent-${turnSeq}` : (state.streamingAgentId ?? state.lastAgentId));
+
+      // Gemini may surface the same completed answer twice around a tool call,
+      // with different response/item ids. Same turn + same visible text is
+      // one conversational bubble, not two assistant turns.
+      if (
+        turnSeq !== null &&
+        state.turns.some(
+          (turn) =>
+            turn.kind === 'agent' && turn.turnSeq === turnSeq && cleanAgentText(turn.text) === text,
+        )
+      ) {
+        return state;
+      }
 
       if (id) {
         const idx = findTurnIndex(state.turns, id);
@@ -316,7 +520,14 @@ export function applyStreamEvent(state: ConversationState, evt: RawStreamEvent):
       // No correlation available at all (no turnSeq, no active/last stream)
       // — last-resort append, matching the old code's behavior in that case.
       const fallbackId = `agent-fallback-${state.nextFallbackId}`;
-      const turn: AgentTurn = { kind: 'agent', id: fallbackId, turnSeq: null, text, finalized: true, ts };
+      const turn: AgentTurn = {
+        kind: 'agent',
+        id: fallbackId,
+        turnSeq: null,
+        text,
+        finalized: true,
+        ts,
+      };
       return {
         ...state,
         turns: [...state.turns, turn],
@@ -330,32 +541,75 @@ export function applyStreamEvent(state: ConversationState, evt: RawStreamEvent):
   }
 }
 
-type ConversationAction = { kind: 'event'; evt: RawStreamEvent } | { kind: 'clear' };
+type ConversationAction = { kind: 'event'; evt: RawStreamEvent } | { kind: 'clear'; sessionId?: string | null; now?: number };
 
-function conversationReducer(state: ConversationState, action: ConversationAction): ConversationState {
-  if (action.kind === 'clear') return initialConversationState;
+function conversationReducer(
+  state: ConversationState,
+  action: ConversationAction,
+): ConversationState {
+  if (action.kind === 'clear') return { ...initialConversationState, srs: createSrsFeedbackState(action.now ?? Date.now(), action.sessionId ?? null) };
   return applyStreamEvent(state, action.evt);
 }
 
 // ─── Hook ───
 
-export function useConversationStream() {
+export type ConversationStreamStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error';
+
+export function useConversationStream(sessionId: string | null = null) {
   const [state, dispatch] = useReducer(conversationReducer, initialConversationState);
+  const [status, setStatus] = useState<ConversationStreamStatus>('idle');
 
   useEffect(() => {
-    const es = apiEventSource('/api/events');
+    if (!sessionId) {
+      dispatch({ kind: 'clear' });
+      setStatus('idle');
+      return;
+    }
+
+    dispatch({ kind: 'clear', sessionId, now: Date.now() });
+    const es = apiEventSource(`/api/events?sessionId=${encodeURIComponent(sessionId)}`);
+    setStatus('connecting');
+    es.onopen = () => setStatus('connected');
+    es.onerror = () =>
+      setStatus(es.readyState === EventSource.CONNECTING ? 'reconnecting' : 'error');
     es.onmessage = (e) => {
       try {
         const evt = JSON.parse(e.data) as RawStreamEvent;
+        if (evt.sessionId && evt.sessionId !== sessionId) return;
         dispatch({ kind: 'event', evt });
       } catch {
         // malformed SSE payload — ignore, matches prior behavior
       }
     };
-    return () => es.close();
-  }, []);
+    return () => {
+      es.close();
+      setStatus('idle');
+    };
+  }, [sessionId]);
 
+  // Expire live pulse permission in state, so later analysis/rerenders cannot
+  // remount a completed animation. CSS also suppresses it for reduced motion.
+  const liveAnimationKey = state.srs.liveIds.join('|');
+  useEffect(() => {
+    if (!liveAnimationKey) return;
+    const timer = setTimeout(() => dispatch({ kind: 'event', evt: { type: 'srs.animation.end', ts: Date.now(), data: {} } }), 1000);
+    return () => clearTimeout(timer);
+  }, [liveAnimationKey]);
   const clear = useCallback(() => dispatch({ kind: 'clear' }), []);
 
-  return { turns: state.turns, clear };
+  return {
+    turns: state.turns,
+    visuals: state.visuals,
+    cards: state.cards,
+    srsSelection: state.srs.selection,
+    srsOutcomes: state.srs.outcomes,
+    srsEvidenceByItem: state.srs.evidenceByItem,
+    clear,
+    status,
+  };
 }

@@ -1,0 +1,233 @@
+/*
+ * Daily talk ring (components/TalkRing.tsx). Presentation only.
+ * Progress runs coral to amber, one segment per minute. Completing the goal
+ * turns the segments green in a wave, runs a shine round the ring and throws
+ * sparks. Every animation here is off under prefers-reduced-motion.
+ */
+.talk-ring {
+  overflow: visible;
+  rotate: -90deg;
+  pointer-events: none;
+  /* Goal-reached green: livelier than the text-safe --good, which is for chips and labels. */
+  --ring-done: color-mix(in oklab, var(--good) 55%, #2fd08f);
+}
+[data-theme='dark'] .talk-ring {
+  --ring-done: var(--good);
+}
+.talk-ring .talk-ring-track,
+.talk-ring .talk-ring-fill {
+  fill: none;
+  stroke-width: 3.6;
+  stroke-linecap: round;
+}
+.talk-ring .talk-ring-track {
+  stroke: color-mix(in srgb, var(--muted) 15%, var(--surface-tertiary));
+}
+[data-theme='dark'] .talk-ring .talk-ring-track {
+  stroke: var(--border);
+}
+.talk-ring .talk-ring-fill {
+  stroke: var(--seg, var(--coral));
+  /* Each segment turns a beat after the one before: a wave, not a flash. */
+  transition: stroke 480ms ease calc(var(--i, 0) * 80ms);
+}
+.talk-ring[data-complete='true'] .talk-ring-fill {
+  stroke: var(--ring-done);
+}
+
+/* The glowing head at the leading edge of the fill. */
+.talk-ring .talk-ring-head {
+  transform-origin: 50px 50px;
+}
+.talk-ring .talk-ring-head-glow {
+  fill: var(--amber);
+  opacity: 0.5;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: llRingHead 1.9s ease-in-out infinite;
+}
+.talk-ring .talk-ring-head-core {
+  fill: #fff;
+  filter: drop-shadow(0 0 1.5px color-mix(in srgb, var(--coral) 80%, transparent));
+}
+@keyframes llRingHead {
+  0%,
+  100% {
+    scale: 1;
+    opacity: 0.5;
+  }
+  50% {
+    scale: 1.55;
+    opacity: 0.16;
+  }
+}
+
+/* Goal reached: soft green glow, a pop, and a highlight that runs once round. */
+.talk-ring[data-complete='true'] {
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--ring-done) 50%, transparent));
+  animation: llRingDone 560ms var(--ease-spring) both;
+}
+@keyframes llRingDone {
+  50% {
+    scale: 1.07;
+  }
+}
+.talk-ring .talk-ring-shine {
+  display: none;
+  fill: none;
+  stroke: #fff;
+  stroke-opacity: 0.8;
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.talk-ring[data-complete='true'] .talk-ring-shine {
+  display: inline;
+  animation: llRingShine 1.25s cubic-bezier(0.4, 0, 0.2, 1) 0.1s both;
+}
+@keyframes llRingShine {
+  from {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+.talk-ring .talk-ring-spark {
+  fill: var(--amber);
+  transform-origin: 50px 50px;
+  animation: llRingSpark 760ms var(--ease-out) both;
+  animation-delay: calc(var(--k, 0) * 12ms);
+}
+.talk-ring .talk-ring-spark:nth-child(3n) {
+  fill: var(--ring-done);
+}
+.talk-ring .talk-ring-spark:nth-child(3n + 1) {
+  fill: var(--coral);
+}
+@keyframes llRingSpark {
+  from {
+    transform: rotate(var(--a)) translateX(46px) scale(1);
+    opacity: 1;
+  }
+  to {
+    transform: rotate(var(--a)) translateX(68px) scale(0.2);
+    opacity: 0;
+  }
+}
+
+/* Mini ring (chips, call rail): continuous, thick, no head or shine. */
+.talk-ring-mini {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+.talk-ring-mini .talk-ring-track,
+.talk-ring-mini .talk-ring-fill {
+  stroke-width: 14;
+}
+.talk-ring-mini .talk-ring-shine {
+  display: none;
+}
+.talk-ring-mini[data-complete='true'] {
+  filter: none;
+}
+.call-tally .talk-ring-track {
+  stroke: var(--rail-3);
+}
+.call-tally .talk-ring-fill {
+  stroke: var(--coral-hi);
+}
+.call-tally .talk-ring[data-complete='true'] .talk-ring-fill {
+  stroke: var(--rail-good);
+}
+
+/* Chips under the Start key: a staggered entrance, and a lit flame when the streak is kept. */
+.voice-today > li,
+.voice-recap-today > li {
+  animation: llChipIn 420ms var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 90ms + 120ms);
+}
+.voice-today > li:nth-child(2),
+.voice-recap-today > li:nth-child(2) {
+  --i: 1;
+}
+@keyframes llChipIn {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+.voice-today-streak[data-state='kept'] > svg,
+.voice-recap-streak[data-state='kept'] > svg {
+  fill: color-mix(in srgb, var(--amber) 75%, transparent);
+  color: var(--amber-foreground);
+  transform-origin: 50% 90%;
+  animation: llFlame 2.8s ease-in-out infinite;
+}
+@keyframes llFlame {
+  0%,
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+  30% {
+    transform: scale(1.06, 1.14) rotate(-3deg);
+  }
+  62% {
+    transform: scale(0.97, 1.05) rotate(2deg);
+  }
+}
+.voice-today > li[data-done='true'] > svg,
+.voice-recap-today > li[data-done='true'] > svg {
+  animation: llCheckPop 520ms var(--ease-spring) both;
+}
+@keyframes llCheckPop {
+  from {
+    scale: 0.4;
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .talk-ring .talk-ring-head-glow,
+  .talk-ring .talk-ring-fill,
+  .talk-ring[data-complete='true'],
+  .voice-today > li,
+  .voice-recap-today > li,
+  .voice-today-streak[data-state='kept'] > svg,
+  .voice-recap-streak[data-state='kept'] > svg,
+  .voice-today > li[data-done='true'] > svg,
+  .voice-recap-today > li[data-done='true'] > svg {
+    animation: none;
+    transition: none;
+  }
+  .talk-ring .talk-ring-shine,
+  .talk-ring .talk-ring-burst {
+    display: none;
+  }
+}
+
+/* A glow and a gradient mean nothing in forced colours: fall back to system colours. */
+@media (forced-colors: active) {
+  .talk-ring .talk-ring-track {
+    stroke: GrayText;
+  }
+  .talk-ring .talk-ring-fill,
+  .talk-ring[data-complete='true'] .talk-ring-fill,
+  .call-tally .talk-ring .talk-ring-fill {
+    stroke: Highlight;
+  }
+  .talk-ring,
+  .talk-ring[data-complete='true'] {
+    filter: none;
+  }
+  .talk-ring .talk-ring-head,
+  .talk-ring .talk-ring-shine,
+  .talk-ring .talk-ring-burst {
+    display: none;
+  }
+}

@@ -1,51 +1,28 @@
-/**
- * OnboardingGate — shown before the voice room if the user hasn't completed
- * onboarding for their target language.
- *
- * 2026-07-16: cut down from a 3-question form (prior study / goals /
- * self-rated level) to just the one question the tutor can't easily infer
- * from a few turns of conversation. Prior study and goals are gathered
- * conversationally instead — the agent already extracts them via
- * onboarding_signal supervisor triggers (see server.ts's relaxed
- * validation on this endpoint, priorStudy/goals are optional now).
- *
- * Two paths:
- *   1. Pick a level → POST /api/users/:id/onboarding/:lang → done
- *   2. "Talk to the tutor instead" → skip the question, connect to voice
- *      room (the agent runs the onboarding conversation itself)
- *
- * The gate replaces the whole app while it's up — no tab bar, no sheet — so
- * `onChangeLanguage` is the only way out for someone looking at the wrong
- * language here. Without it, a user whose target language was set but never
- * onboarded (the old `NOT NULL DEFAULT 'ru'` produced exactly that: Russian,
- * no onboarding row) was pinned to that language with no reachable
- * switcher, which reads as "the language menu doesn't work".
- */
-
-import { useState } from 'react';
-import { Button, Description, Radio, RadioGroup, Typography } from '@heroui/react';
+// SPDX-FileCopyrightText: 2025 LiveKit, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+import { Button } from '@heroui/react';
+import { ArrowLeft, ChevronRight } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import CourseResearchPanel from './components/CourseResearchPanel';
+import './course-research.css';
 import { apiFetch } from './lib/api';
-
-const LEVEL_OPTIONS = [
-  { value: 'pre_a1', label: 'Zero', description: 'I know nothing yet' },
-  { value: 'a1', label: 'A1', description: 'A few words and phrases' },
-  { value: 'a2', label: 'A2', description: 'Basic conversations' },
-  { value: 'b1', label: 'B1', description: 'Can get by in most situations' },
-  { value: 'b2', label: 'B2', description: 'Comfortable, some gaps' },
-  { value: 'c1', label: 'C1', description: 'Fluent, near-native' },
-  { value: 'c2', label: 'C2', description: 'Native / bilingual' },
-];
 
 interface Props {
   userId: string;
-  targetLanguage: string;   // ISO code: 'ru', 'pt', etc.
-  languageName: string;     // Display name: 'Russian', 'Portuguese'
-  onComplete: () => void;   // Called when onboarding is done (either path)
-  onSkipToVoice: () => void; // Called when user wants to talk to tutor instead
-  onChangeLanguage: () => void; // Opens the language sheet — see the note above
+  targetLanguage: string;
+  languageName: string;
+  onComplete: () => void;
+  onSkipToVoice: () => void;
+  onChangeLanguage: () => void;
 }
 
-export default function OnboardingGate({
+/** Optional, revisitable background. Conversation owns microphone activation. */
+export default function OnboardingGate(props: Props) {
+  return <Background key={`${props.userId}:${props.targetLanguage}`} {...props} />;
+}
+
+function Background({
   userId,
   targetLanguage,
   languageName,
@@ -53,82 +30,159 @@ export default function OnboardingGate({
   onSkipToVoice,
   onChangeLanguage,
 }: Props) {
-  const [selfRatedLevel, setSelfRatedLevel] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [level, setLevel] = useState('');
+  const [step, setStep] = useState<'overview' | 'level'>('overview');
+  const levelEntry = useRef<HTMLButtonElement>(null);
+  const levelBack = useRef<HTMLButtonElement>(null);
+  const previousStep = useRef(step);
+  useEffect(() => {
+    if (previousStep.current !== step) {
+      (step === 'overview' ? levelEntry : levelBack).current?.focus();
+      previousStep.current = step;
+    }
+  }, [step]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selfRatedLevel) return;
-    setSubmitting(true);
-    setError(null);
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!level || request.current) return;
+    if (level === 'unknown') {
+      onSkipToVoice();
+      return;
+    }
+    const controller = new AbortController();
+    request.current = controller;
+    setSaving(true);
+    setError('');
     try {
-      const res = await apiFetch(`/api/users/${userId}/onboarding/${targetLanguage}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ selfRatedLevel }),
-      });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || 'Submission failed');
+      const response = await apiFetch(
+        `/api/users/${encodeURIComponent(userId)}/onboarding/${encodeURIComponent(targetLanguage)}`,
+        {
+          method: 'POST',
+          signal: controller.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ selfRatedLevel: level }),
+        },
+      );
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || 'Could not save your starting estimate. Try again.');
       }
-      onComplete();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!controller.signal.aborted) {
+        setSaved(true);
+        onComplete();
+      }
+    } catch (reason) {
+      if (!controller.signal.aborted)
+        setError(
+          reason instanceof Error ? reason.message : 'Could not save your starting estimate.',
+        );
     } finally {
-      setSubmitting(false);
+      if (!controller.signal.aborted) setSaving(false);
+      if (request.current === controller) request.current = null;
     }
   };
 
   return (
-    <div className="onboarding-wrap">
-      <div className="onboarding-card">
-        <div className="onboarding-header">
-          <Typography.Heading level={2}>Welcome to LingLang 👋</Typography.Heading>
-          <Typography.Paragraph style={{ color: 'var(--muted)' }}>
-            How would you rate your current {languageName}?
-          </Typography.Paragraph>
-          <Button variant="ghost" size="sm" onPress={onChangeLanguage}>
-            Not learning {languageName}? Change language
+    <div className="learning-background">
+      <div hidden={step !== 'overview'} className="starting-point-overview">
+        <p className="research-help">
+          Optional. Help your tutor find a starting point in {languageName}.
+        </p>
+        <div className="background-actions">
+          <Button onPress={onSkipToVoice}>Back to conversation</Button>
+          <Button variant="ghost" onPress={onChangeLanguage}>
+            Change language
           </Button>
         </div>
-
-        <form onSubmit={submit} className="onboarding-form">
-          <RadioGroup
-            value={selfRatedLevel}
-            onChange={setSelfRatedLevel}
-            aria-label={`Current ${languageName} level`}
+        <CourseResearchPanel userId={userId} language={targetLanguage} />
+        <button
+          ref={levelEntry}
+          type="button"
+          className="starting-point-entry"
+          onClick={() => setStep('level')}
+        >
+          <span>
+            <strong>Choose a starting point</strong>
+            <small>No level codes to figure out.</small>
+          </span>
+          <ChevronRight size={20} aria-hidden="true" />
+        </button>
+      </div>
+      {step === 'level' && (
+        <section className="starting-point-panel">
+          <button
+            ref={levelBack}
+            type="button"
+            className="starting-point-back"
+            disabled={saving}
+            onClick={() => setStep('overview')}
           >
-            {LEVEL_OPTIONS.map((opt) => (
-              <Radio key={opt.value} value={opt.value}>
-                <Radio.Content>
-                  <Radio.Control>
-                    <Radio.Indicator />
-                  </Radio.Control>
-                  {opt.label}
-                </Radio.Content>
-                <Description>{opt.description}</Description>
-              </Radio>
-            ))}
-          </RadioGroup>
-
-          {error && <div className="error-msg">{error}</div>}
-
-          <div className="onboarding-actions">
+            <ArrowLeft size={17} aria-hidden="true" />
+            Back
+          </button>
+          <h3>Where are you starting?</h3>
+          <p className="research-help">Just an estimate. Your tutor will learn more as you talk.</p>
+          <form onSubmit={save}>
+            <fieldset className="starting-point-choices" disabled={saving}>
+              <legend className="sr-only">Your starting estimate</legend>
+              {[
+                ['unknown', 'Not sure yet', 'Let’s find out through conversation'],
+                ['pre_a1', 'Starting from zero', 'Everything is new'],
+                ['a1', 'A few words and phrases', 'Greetings and simple expressions · A1'],
+                ['a2', 'Simple everyday conversations', 'Familiar topics, with some help · A2'],
+                ['b1', 'I can get by', 'Travel and everyday life · B1'],
+                [
+                  'b2',
+                  'Comfortable, with some gaps',
+                  'Most topics, sometimes searching for words · B2',
+                ],
+                ['c1', 'Fluent', 'Complex ideas and natural conversations · C1'],
+                ['c2', 'Near-native', 'Nuance and precision · C2'],
+              ].map(([value, title, hint]) => (
+                <label key={value} className="starting-point-choice">
+                  <input
+                    type="radio"
+                    name="starting-estimate"
+                    value={value}
+                    checked={level === value}
+                    onChange={() => {
+                      setLevel(value!);
+                      setSaved(false);
+                    }}
+                  />
+                  <span>
+                    <strong>{title}</strong>
+                    <small>{hint}</small>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
             <Button
               type="submit"
-              variant="primary"
-              isDisabled={!selfRatedLevel}
-              isPending={submitting}
+              variant="secondary"
+              isDisabled={!level || saving}
+              isPending={saving}
             >
-              {submitting ? 'Saving…' : "Let's go →"}
+              {level === 'unknown' ? 'Back to conversation' : 'Save starting estimate'}
             </Button>
-            <Button type="button" variant="ghost" onPress={onSkipToVoice}>
-              Or, talk to the tutor instead →
-            </Button>
-          </div>
-        </form>
-      </div>
+            {error && (
+              <p role="alert" className="research-error">
+                {error}
+              </p>
+            )}
+            {saved && (
+              <p role="status">
+                Starting estimate saved. Your level will be assessed through conversation.
+              </p>
+            )}
+          </form>
+        </section>
+      )}
     </div>
   );
 }

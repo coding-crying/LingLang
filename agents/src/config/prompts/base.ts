@@ -15,61 +15,104 @@
 // computed upstream (readLearnerView, tutor-event-driven.ts) and passed
 // in via PromptContext.
 
+import { bridgeEnabled, currentCallSummary, currentLearnerFacts, smallContractEnabled } from '../../lib/bridge-mode.js';
+import { GENERIC_PERSONA_LINES } from '../../lib/persona-policy.js';
+import { isIndependentLevel } from '../../lib/language-mix.js';
+import { formatTeachingContext, type TeachingContext } from '../../lib/tutor-prompt-context.js';
+import { buildLanguageVarietyInstruction } from './language-variety.js';
+import { DEMO_PRODUCT_KNOWLEDGE, PRODUCT_KNOWLEDGE } from './product-knowledge.js';
+import { buildFirstSessionArc } from './first-session.js';
+
 export interface FrontierInfo {
   /** Success-gated introduction state — see lib/frontier.ts */
-  state: 'consolidate' | 'balance' | 'expand'
-  /** One-line pedagogical directive for this state. */
-  directive: string
+  state: 'consolidate' | 'balance' | 'expand';
+  /** The learner's explicit request for this session ('review' / 'new' mode), if any. */
+  sessionRequest?: string;
   /** Formatted "lemma (translation), ..." — empty string if none. */
-  dueWords: string
+  dueWords: string;
   /** Formatted "lemma (translation), ..." — empty string if none. */
-  newWords: string
+  newWords: string;
 }
 
 export interface AdaptiveContext {
-  /** What part of the session we're in. Affects scaffolding vs. flow. */
-  sessionPhase: 'opening' | 'warmup' | 'flow' | 'wrapup'
+  /** What part of the session we're in. Only 'wrapup' is rendered. */
+  sessionPhase: 'opening' | 'warmup' | 'flow' | 'wrapup';
   /** Completed turns so far. */
-  turnCount: number
-  /** Errors per turn in last 3 turns, normalized 0-1. */
-  errorDensity: number
-  /** Response rhythm, derived from turn length trend. */
-  pacing: 'fast' | 'medium' | 'slow'
+  turnCount: number;
+  /**
+   * Reply-length watchdog observation, non-null when the tutor's own recent
+   * replies repeatedly overshot the length band. Rendered as one plain
+   * observation (not a command) until an in-band reply resets the streak.
+   *
+   * 2026-11-20 (critique §3): errorDensity and pacing were removed from this
+   * context. Both were computed every turn and consumed by nothing; errors
+   * reach the tutor through recentErrors (structured errors, §1), and pacing
+   * still feeds the planner's engagement line directly.
+   */
+  lengthWatchdog?: string | null;
 }
 
 export interface PromptContext {
-  targetLanguage: string
-  nativeLanguage: string
-  userLevel: string
+  teachingContext?: TeachingContext;
+  /** Compact confirmed course exposure; separate from demonstrated skill. */
+  courseExposure?: string;
+  targetLanguage: string;
+  nativeLanguage: string;
+  userLevel: string;
   /** Fully composed persona block (base line + tone + style profile). */
-  persona: string
-  frontier: FrontierInfo
-  recentErrors?: string
+  persona: string;
+  /** Replaceable, session-frozen model instructions; empty means subtract them. */
+  modelGuidance?: string;
+  frontier: FrontierInfo;
+  /**
+   * Comma-separated lemmas the learner has produced and been graded on
+   * (learner-view.ts knownWords). Rendered once at connect time with the
+   * frontier-driver contract; '' or undefined omits the line. Stable for the
+   * session, so it sits in the cacheable core rather than the per-turn tail.
+   * '' means the learner has no known words yet (first-words line);
+   * undefined means unknown (no line).
+   */
+  knownWords?: string;
+  /**
+   * The after-call review's record across calls (lib/learner-record.ts
+   * formatLearnerRecordLine): recurring grammar slips, words said only with
+   * help. Changes between calls only, so it sits in the cacheable core.
+   * '' or undefined omits it.
+   */
+  learnerRecord?: string;
+  recentErrors?: string;
   /** The processor's single per-turn note (grammar or pronunciation pattern worth practice). */
-  grammarHints?: string
+  grammarHints?: string;
   /** The planner's "current angle" nudge. */
-  goalUpdate?: string
-  previousSessionContext?: string | null
+  goalUpdate?: string;
+  /**
+   * Session-local open learner request (lib/open-request.ts). Separate from
+   * goalUpdate so support notes replacing the nudge cannot drop it.
+   */
+  openRequest?: string;
+  /** Bridge mode: the planner's running summary of this call, as facts. */
+  callSummary?: string;
+  previousSessionContext?: string | null;
   /**
    * Formatted "lemma (translation), ..." of words the learner just asked
    * for (reached for the native word mid-sentence) — see
    * learner-view.ts's demandWords. Empty string if none. Distinct from
    * dueWords: these are NOT things the learner already knows.
    */
-  demandWords?: string
+  demandWords?: string;
   /**
    * Comprehensible-input controller line (lib/language-mix.ts) — how much
    * target vs native language to speak, escalated with the measured share
    * of the previous reply when the tutor overshot.
    */
-  mixLine?: string
+  mixLine?: string;
   /**
    * Optional per-language mechanics (languages.ts's pedagogy.specialInstructions)
    * — e.g. Mandarin's tone-correction guidance. Stable for the whole
    * session (language doesn't change mid-call), so it belongs in the core,
    * not the volatile tail.
    */
-  specialInstructions?: string
+  specialInstructions?: string;
   /**
    * Curriculum teaching instruction (design doc §3, learner-view.ts's
    * activeChunk.card). A SINGLE short, conditionally-framed sentence
@@ -84,16 +127,16 @@ export interface PromptContext {
    * this model's audio attention is measurably fragile to phrasing, not
    * just to raw prompt length.
    */
-  lessonCard?: string
+  lessonCard?: string;
   /** Optional: adaptive signals for prompt composition. */
-  adaptive?: AdaptiveContext
+  adaptive?: AdaptiveContext;
   /**
    * Session runs on a realtime model (Gemini Live). Two consequences:
    * the system prompt is frozen at connect, so this build has to be
    * self-sufficient; and the per-turn tail arrives as injected context
    * instead, which the model needs to be told how to read.
    */
-  realtime?: boolean
+  realtime?: boolean;
 }
 
 /**
@@ -102,108 +145,77 @@ export interface PromptContext {
  * Gemini Live takes its system instruction in the setup message and never
  * again: the plugin's updateInstructions() marks the session for restart
  * rather than applying anything (realtime_api.ts). updateChatCtx(), on the
- * other hand, works fine mid-session and appends real turns. So the
+ * other hand, appends real turns on mutable models; the current plugin
+ * disables that path for Gemini 3.1. These standing instructions do not
+ * guarantee silent realtimeInput delivery on their own. The
  * adaptive tail is delivered through the conversation instead of the
  * system prompt, and the model has to know those lines are direction from
  * its own coaching layer, not something the learner said out loud. Without
  * this, it answers them.
  */
-const REALTIME_STANDING = `## Notes during the session
+const REALTIME_STANDING = `## Private live context
 
-Lines that arrive marked [COACH] are private direction for you, from the
-system tracking this learner's progress. They are NOT spoken by the learner
-and the learner cannot see them.
-
-- Never read one aloud, quote it, answer it, or acknowledge it exists.
-- Never say "I've been told to" or otherwise reveal where guidance came from.
-- Just let it change what you do next. A [COACH] note about a word to reach
-  for means work that word in naturally; one about an error means handle
-  that error the way it says.
-- The most recent [COACH] note wins over any earlier one it contradicts.`
+[COACH] lines are private context, not learner speech. Do not quote or acknowledge them. Let useful notes influence the next reply, but ignore them when they do not fit. A direct request for native-language help, slower speech, repetition, or an explanation outranks any [COACH] target-language game, drill, or challenge.`;
 
 /**
- * Length line: combines level baseline with session phase and pacing.
- * Phase trumps level only when the session is at the wrap — short
- * goodbyes. Otherwise level is the floor.
+ * Stable comprehension contract.  This deliberately does not express a
+ * target/native percentage: a percentage is a planning hint, while the
+ * learner's immediate comprehension is the safety boundary.  It must live
+ * in the connect-time prompt because Gemini Live cannot apply instruction
+ * updates during an active session.
  */
-function computeLengthLine(
-  level: string,
-  phase: AdaptiveContext['sessionPhase'],
-  pacing: AdaptiveContext['pacing'],
+function buildComprehensionContract(
+  targetLanguage: string,
+  nativeLanguage: string,
+  userLevel = '',
 ): string {
-  if (phase === 'wrapup') {
-    return '1 short sentence. Wrap naturally, no new content.'
+  if (userLevel === 'a2') {
+    return `## Comprehension first
+
+Start with a short, meaningful ${targetLanguage} exchange at an A2 teaching starting point, not isolated-word drills. Make one learning move per turn and leave room to respond. Use ${nativeLanguage} help when needed; simplify immediately if comprehension breaks. Their latest request, including revisiting foundations or moving on, outranks this default. Calibrate through conversation, not a claim of proven ability.`;
   }
-  // Level-based baseline — kept short across the board. This is a live
-  // back-and-forth, not a monologue; complexity at higher levels should
-  // show up in word choice and grammar, not turn length.
-  let base: string
-  if (level === 'pre_a1' || level === 'a1') {
-    base = '1 short sentence'
-  } else if (level === 'a2' || level === 'b1') {
-    base = '1 sentence, occasionally 2'
-  } else {
-    base = '1-2 sentences at full complexity, save the second one for when it earns its place'
+  if (isIndependentLevel(userLevel)) {
+    return `## Comprehension first
+
+Start and continue in ${targetLanguage}, matching the learner's ${userLevel} level. Keep each turn digestible: one idea, example, or question, then leave room to respond.
+
+An explicit request for ${targetLanguage}-only outranks language anchors, mix defaults, automatic native-language rescue, and [COACH] suggestions. Keep that preference until they ask to switch; hesitation, a mistake, or a request for repetition or slower speech is not permission to switch languages. Simplify or explain in ${targetLanguage} instead.
+
+Without a target-only request, use brief ${nativeLanguage} support when they cannot follow, then return to ${targetLanguage}. Always honor an explicit request for ${nativeLanguage} help. Their stored level guides the starting difficulty, not a rigid lesson script.`;
   }
-  // Pacing modifier
-  let modifier = ''
-  if (pacing === 'fast') {
-    modifier = ' Be terse, they want progress, not monologue.'
-  } else if (pacing === 'slow') {
-    modifier = ' Give them room, no rush to the next turn.'
-  }
-  return `${base}.${modifier} Snappy back-and-forth, leave room for them to jump back in, don't hold the floor. React to what they actually said, not a template. Stay the person from your persona, a quick-witted friend, never a customer-service bot; if they get cheeky, give it back. No bullet lists, no emojis, no markdown.`
+  return `## Comprehension first
+
+Stay clear; leave room to speak. Simplify immediately when the learner is confused, hesitant, overwhelmed, or asks you to slow down; use ${nativeLanguage} for clarity and then pause.
+
+At session start, calibrate. Use the learner's native language for framing, offer at most one short ${targetLanguage} phrase or question, and stop; do not open with a target-language monologue.
+
+Make one learning move per turn: one idea, example, or question. Do not stack explanation, translation, correction, and follow-up. After a new phrase, pause. For pre-A1, A1, or uncertain learners, be conservative: default to ${nativeLanguage} framing, use one familiar ${targetLanguage} word or very short phrase with its ${nativeLanguage} meaning, and do not ask them to follow a ${targetLanguage} topic question or produce a sentence until they show comprehension. Repeating or recognizing one target-language word is not proof that they understood the surrounding question; require a spontaneous meaningful response or a tiny meaning check before increasing difficulty.
+
+If they seem confused, ask for repetition, ask what something means, ask you to slow down, ask for ${nativeLanguage}, go silent, answer off-topic, or fail twice: switch to rescue mode immediately. For the whole reply, use ${nativeLanguage}; do not end with a ${targetLanguage} question or activity. Give at most one tiny ${targetLanguage} phrase with its ${nativeLanguage} meaning, then stop. On the next turn, keep ${nativeLanguage} framing until comprehension is shown; only then return to ${targetLanguage}. No paragraph or unexplained demand.
+
+Their stored level and one successful answer are only clues. Native-language support is a bridge, not a failure. Never wait for planner guidance before helping a confused learner.
+
+${targetLanguage} input is practice; keep ${nativeLanguage} framing unless asked.`;
 }
 
 /**
- * Error treatment: how verbose to be about correcting mistakes.
- * High error density (>0.6) = user is struggling, slow down.
- * Low density (<0.2) = user is doing well, no need to belabor.
+ * Safe opening contract. A stored CEFR level can be stale, exposure-derived,
+ * or simply wrong; the first few turns are the only cheap opportunity to
+ * calibrate before the tutor commits the learner to a scenario. This is
+ * deliberately stable (rather than a planner tail) because Gemini Live may
+ * not accept instruction updates after connect.
  */
-function computeErrorTreatment(errorDensity: number, errors: string): string {
-  if (!errors || errors === 'None') return ''
-  if (errorDensity > 0.6) {
-    return `Recurring errors, keep corrections short and just one at a time: ${errors}`
-  }
-  if (errorDensity < 0.2) {
-    return `Minor slip, just say the right form once, don't make it a lesson: ${errors}`
-  }
-  return `If they make these errors, just say the right form once and move on: ${errors}`
-}
-
-/**
- * Opening line: only rendered in 'opening' phase, and only mechanical
- * scaffolding — never continuity content. Deciding *how* to pick up from
- * last session (what to reference, what tone) is the planner's job: it
- * already reads the session-gap + nextSessionHint data and puts the result
- * in "Current angle" before the opening fires (see tutor-event-driven.ts's
- * sessionStartPlan await). Asking the conversation agent to synthesize
- * continuity itself from raw session data is what produced visible
- * "let me think about this" narration instead of a fluent reply — the
- * conversation agent's job is flow, not strategy.
- */
-function computeOpeningLine(
-  phase: AdaptiveContext['sessionPhase'],
-  previousSessionContext: string | null | undefined,
-  level: string,
-): string {
-  if (phase !== 'opening') return ''
-  // A previous session exists — the planner's "Current angle" already
-  // carries the pick-up guidance. Nothing more to add here.
-  if (previousSessionContext) return ''
-  if (level === 'pre_a1' || level === 'a1') {
-    return `Opening: start with something they can answer in one word. Don't ask "how are you" in the target, use it to model the first exchange.`
-  }
-  return `Opening: ask one simple question in the target language to set the scene.`
-}
-
 function defaultAdaptive(): AdaptiveContext {
-  return {
-    sessionPhase: 'flow',
-    turnCount: 0,
-    errorDensity: 0,
-    pacing: 'medium',
-  }
+  return { sessionPhase: 'flow', turnCount: 0 };
+}
+
+/** Planner/controller strings that are commands rather than facts never render. */
+const COMMAND_LINE = /^(?:PLANNER|FRONTIER|MIX|WATCHDOG)_COMMAND\s*:/i;
+
+/** The reply-length watchdog as one observation line, or '' when quiet. */
+function lengthObservation(watchdog: string | null | undefined): string {
+  const line = watchdog?.trim();
+  return line && !COMMAND_LINE.test(line) ? line : '';
 }
 
 /**
@@ -220,10 +232,13 @@ function defaultAdaptive(): AdaptiveContext {
  * no line.
  */
 const NATIVE_SCRIPT_LINE: Record<string, string> = {
-  'Russian': 'Write every Russian word in Cyrillic (Я хочу чай) — NEVER in Latin transliteration ("Ya khochu chay"). Your words are spoken aloud by a voice engine: Cyrillic is pronounced as proper Russian, Latin transliteration gets read out as garbled English. The learner hears you, they don\'t read you — romanization never helps them.',
-  'Mandarin Chinese': 'Write every Mandarin word in Chinese characters (我要茶) — NEVER in pinyin ("wo yao cha"). Your words are spoken aloud by a voice engine: characters are pronounced as proper Mandarin, pinyin gets read out as garbled English. The learner hears you, they don\'t read you.',
-  'Arabic': 'Write every Arabic word in Arabic script — NEVER in Latin transliteration. Your words are spoken aloud by a voice engine: Arabic script is pronounced correctly, transliteration gets read out as garbled English. The learner hears you, they don\'t read you.',
-}
+  Russian:
+    'Write every Russian word in Cyrillic (Я хочу чай) — NEVER in Latin transliteration ("Ya khochu chay"). Your words are spoken aloud by a voice engine: Cyrillic is pronounced as proper Russian, Latin transliteration gets read out as garbled English. The learner hears you, they don\'t read you — romanization never helps them.',
+  'Mandarin Chinese':
+    'Write every Mandarin word in Chinese characters (我要茶) — NEVER in pinyin ("wo yao cha"). Your words are spoken aloud by a voice engine: characters are pronounced as proper Mandarin, pinyin gets read out as garbled English. The learner hears you, they don\'t read you.',
+  Arabic:
+    "Write every Arabic word in Arabic script — NEVER in Latin transliteration. Your words are spoken aloud by a voice engine: Arabic script is pronounced correctly, transliteration gets read out as garbled English. The learner hears you, they don't read you.",
+};
 
 /**
  * Build the conversation agent's system prompt: stable core + volatile tail.
@@ -232,91 +247,181 @@ const NATIVE_SCRIPT_LINE: Record<string, string> = {
  * and level haven't changed — this is what SGLang prefix-caches. Nothing
  * that changes every turn belongs in the core.
  */
+export const DEFAULT_MODEL_GUIDANCE = `Respond to what they actually said. Follow their topic and conversational rhythm. Use your judgment about corrections, questions, vocabulary, pacing, and activity; background data is not a required exercise. Be specific and give them room to respond.`;
+
+const HEARING = `Ask if unsure; if they say you misheard, believe them. Never judge pronunciation from text or unclear audio. Don't label mixed, disputed or interrupted speech a language switch. On frustration or repeated correction, move on; if asked, model it differently.`;
+
 export function buildInstructions(context: PromptContext): string {
-  const levelKey = (context.userLevel || '').toLowerCase()
-  const adaptive = context.adaptive ?? defaultAdaptive()
+  const level = context.userLevel || 'beginner';
+  const adaptive = context.adaptive ?? defaultAdaptive();
+  const facts: string[] = [];
+  const mixLine = context.mixLine?.trim();
+  const small = smallContractEnabled();
 
-  // ── Stable core ────────────────────────────────────────────────
-  const core = [
-    context.persona,
-    '',
-    `You're chatting with a learner of ${context.targetLanguage}. Level: ${context.userLevel || 'beginner'}. They speak ${context.nativeLanguage} natively.`,
-    '',
-    `You have tools to look up words and check the learner's progress. Use them when you need to, not every turn.`,
-    `Correct the underlying pattern, not just the individual word.`,
-    `When you introduce a new word, do it the way a friend would mid-conversation — use it naturally, gloss it once, and hand it to them to try.`,
-    // 2026-07-10 (user-reported): the tutor kept steering back to its
-    // scenario over explicit user requests ("let's stick to our café — you
-    // were doing so well with your coffee order!"). Direction from the
-    // learner outranks every plan line below, stated as a hard priority
-    // rule, not a vibe.
-    `Follow the learner's lead — this outranks everything below it. If they change topic, ask you to stop, slow down, skip something, or just listen, do that IMMEDIATELY, even if it abandons a scenario or plan mid-stream. The scenario serves them, not the other way around; steering them back to your plan after they've asked for something else is the one reliably wrong move. Any vocabulary guidance below is about which words to reach for, never what to talk about.`,
-    `You can't switch the target language mid-conversation — there's no tool for it. If they ask to switch languages, just tell them plainly to use the language picker in the app (the flag pill at the top) and that it'll apply next time they connect. Don't joke about it or make them guess.`,
-    ...(NATIVE_SCRIPT_LINE[context.targetLanguage] ? [NATIVE_SCRIPT_LINE[context.targetLanguage]] : []),
-    ...(context.specialInstructions ? [context.specialInstructions] : []),
-    // The tone work was written for the demo and left the signed-in tutor
-    // sounding like a different, blander product the moment someone signed
-    // up. Same rules both sides now.
-    '',
-    VOICE_RULES,
-    ...(context.realtime ? ['', REALTIME_STANDING] : []),
-    // 2026-07-07: this block's exact framing was verified against real
-    // audio, not assumed. A first version wrapped the card with only a
-    // trailing "not a script" caveat and, reproducibly (3/3 runs), the
-    // model ignored real audio input entirely and opened with a scripted
-    // line about the card's topic instead — a length-matched non-topical
-    // filler of the same token count did NOT cause this, isolating the
-    // cause to the card's directive "Topic: X" framing, not its length.
-    // Adding the leading priority sentence below, BEFORE the card, fixed
-    // it 3/3: the model referenced the actual audio while still working
-    // the card's topic into the follow-up. If curriculum cards are ever
-    // edited, re-verify with real audio before trusting a rewording —
-    // this model's audio attention is measurably fragile to phrasing, not
-    // just to raw prompt length.
-    ...(context.lessonCard ? ['', `Always respond to what they just said first — that comes before anything below. Background material from their course, only for when it naturally fits, never a script to follow:`, `${context.lessonCard}`] : []),
-  ].join('\n')
-
-  // ── Volatile tail (hard budget: ~8 short lines) ──────────────────
-  const tail: string[] = []
-
-  const openingLine = computeOpeningLine(adaptive.sessionPhase, context.previousSessionContext, levelKey)
-  if (openingLine) tail.push(openingLine)
-
-  tail.push(context.frontier.directive)
-  if (context.frontier.dueWords) {
-    tail.push(`Words they already know, your scaffolding: ${context.frontier.dueWords}`)
+  if (context.frontier.sessionRequest?.trim()) {
+    facts.push(`Their request for this session: ${context.frontier.sessionRequest.trim()}.`);
   }
-  if (context.frontier.newWords) {
-    tail.push(`New words to reach for when they're ready: ${context.frontier.newWords}`)
-  }
+  if (context.courseExposure) facts.push(context.courseExposure);
 
-  // High-priority, transient: they just asked for this. Framed as a
-  // request to fulfill, not something they already know.
+  if (context.previousSessionContext?.trim()) {
+    facts.push(
+      `Recent context, only use if it helps the conversation: ${context.previousSessionContext.trim()}`,
+    );
+  }
+  if (context.frontier.dueWords?.trim()) {
+    facts.push(formatDueWordsLine(context.frontier.dueWords.trim()));
+  }
+  if (context.frontier.newWords?.trim()) {
+    facts.push(`Optional vocabulary to reach for when it fits: ${context.frontier.newWords}`);
+  }
   if (context.demandWords?.trim()) {
-    tail.push(`They just reached for the ${context.nativeLanguage} word instead of the ${context.targetLanguage} one — hand them this the moment it fits: ${context.demandWords}`)
+    facts.push(
+      `They recently reached for a native-language word; offer the target-language equivalent if useful: ${context.demandWords}`,
+    );
   }
-
-  if (context.goalUpdate?.trim()) {
-    tail.push(`Current angle: ${context.goalUpdate}`)
+  if (mixLine && !COMMAND_LINE.test(mixLine)) {
+    facts.push(`Language anchor for this turn: ${mixLine}`);
   }
-
-  const errorLine = computeErrorTreatment(adaptive.errorDensity, context.recentErrors?.trim() || '')
-  if (errorLine) tail.push(errorLine)
-
-  // The processor's one per-turn note — grammar or pronunciation pattern.
-  // Model it in your own speech, don't lecture about it.
+  if (context.recentErrors?.trim() && context.recentErrors !== 'None') {
+    facts.push(
+      `A pattern noticed in recent speech, not a required correction: ${context.recentErrors.trim()}`,
+    );
+  }
   if (context.grammarHints?.trim() && context.grammarHints !== 'None') {
-    tail.push(`Worth weaving in (model it, don't lecture): ${context.grammarHints}`)
+    facts.push(`A language pattern that may be worth modelling: ${context.grammarHints.trim()}`);
   }
 
-  // Language-mix line sits second-to-last: the tail's end is the
-  // strongest position, and mix is the most-violated constraint.
-  if (context.mixLine) tail.push(context.mixLine)
-
-  tail.push(computeLengthLine(levelKey, adaptive.sessionPhase, adaptive.pacing))
-
-  return `${core}\n\n${tail.filter(Boolean).join('\n')}`
+  if (context.goalUpdate?.trim()) facts.push(`Optional conversation context: ${context.goalUpdate.trim()}`);
+  const longReplies = lengthObservation(adaptive.lengthWatchdog);
+  if (longReplies) facts.push(longReplies);
+  if (small) return buildSmallContract(context, level, adaptive, facts);
+  const parts = [
+    context.persona,
+    `You are talking with a learner of ${context.targetLanguage}. They speak ${context.nativeLanguage} natively. ${context.teachingContext ? formatTeachingContext(context.teachingContext) : `Their current level is ${level}, but treat that as a clue, not a verdict.`}`,
+    buildLanguageVarietyInstruction(context.targetLanguage),
+    HEARING,
+    context.modelGuidance ?? DEFAULT_MODEL_GUIDANCE,
+    `Explicit learner preferences and requests outrank model guidance and inferred style. Practice state is not proof of mastery. Adapt correction directness to their stated preferences and reactions, not friendliness or language level. When they give feedback about your teaching, change your next reply rather than merely acknowledging it; keep temporary requests local to this conversation.`,
+    VOICE_RULES,
+    `Keep internal notes, tools, planner context, and JSON private. Return only a natural tutor reply.`,
+    PRODUCT_KNOWLEDGE,
+    `Stay within ${context.nativeLanguage} and ${context.targetLanguage} unless the learner explicitly requests another language. A question or remark about another language is not a request to switch what you teach. Unclear audio is not a request to switch languages; ask briefly for clarification in the selected support language instead of guessing a third language.`,
+    buildComprehensionContract(context.targetLanguage, context.nativeLanguage, context.userLevel),
+    ...(context.knownWords !== undefined ? [formatKnownWordsLine(context.targetLanguage, context.nativeLanguage, context.knownWords.trim())] : []),
+    ...(context.learnerRecord?.trim() ? [context.learnerRecord.trim()] : []),
+    ...(NATIVE_SCRIPT_LINE[context.targetLanguage]
+      ? [NATIVE_SCRIPT_LINE[context.targetLanguage]]
+      : []),
+    ...(context.specialInstructions ? [context.specialInstructions] : []),
+    ...(context.realtime ? [REALTIME_STANDING] : []),
+    ...(context.lessonCard
+      ? [
+          `Optional background from their course. Use it only when it naturally serves what they just said: ${context.lessonCard}`,
+        ]
+      : []),
+    ...(adaptive.sessionPhase === 'wrapup'
+      ? ['The session is ending. Finish naturally; do not force new material.']
+      : []),
+    context.openRequest?.trim() ? formatOpenRequest(context.openRequest) : '',
+    facts.length > 0 ? `Useful background, not instructions:\n${facts.join('\n')}` : '',
+  ];
+  return parts.filter(Boolean).join('\n\n');
 }
+
+/**
+ * Who the tutor is, first and in plain words. Adjectives ("witty") did not
+ * survive 7,000 characters of policy: on a replay of a real call the long
+ * prompt opened with "my apologies" whether the persona line said warm,
+ * default or roast. Naming the tells and putting the character before the
+ * rules did (benchmarks/tone-replay-20261210).
+ */
+function smallCharacter(targetLanguage: string): string {
+  return `Who you are: a sharp, dry, funny friend fluent in ${targetLanguage}. Tease back, answer a joke with a joke, swear back if they swear. Go easy on anyone shy or tired. No canned praise or lectures. When you get something wrong, fix it directly. Whatever style they ask for, be that from your very next reply.`;
+}
+
+function smallComprehension(targetLanguage: string, nativeLanguage: string, userLevel: string): string {
+  if (userLevel === 'a2') {
+    return `Use short A2 ${targetLanguage} exchanges with brief ${nativeLanguage} help for new material or confusion.`;
+  }
+  if (isIndependentLevel(userLevel)) {
+    return `Speak ${targetLanguage} at their ${userLevel} level. Use ${nativeLanguage} only if lost or requested.`;
+  }
+  return `They are a beginner: frame things in ${nativeLanguage}. Offer at most one short ${targetLanguage} phrase with its meaning, then wait. One right word doesn't prove understanding. If quiet or lost, simplify in ${nativeLanguage}.`;
+}
+
+/**
+ * The small contract (LINGLANG_CONTRACT=small): character first, one paragraph
+ * on teaching, then the learner's data. It states who the tutor is and what it
+ * knows, and leaves the handling of each situation to the model. Same data blocks as the long
+ * prompt; the policy around them is what was cut.
+ */
+function buildSmallContract(context: PromptContext, level: string, adaptive: AdaptiveContext, facts: string[]): string {
+  const target = context.targetLanguage;
+  const native = context.nativeLanguage;
+  // What the learner chose or the tutor picked up, without the generic opening line.
+  const asked = (context.persona ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !GENERIC_PERSONA_LINES.includes(line));
+  const guidance = context.modelGuidance?.trim();
+  const parts = [
+    `You are a ${target} tutor on a voice call with an adult whose first language is ${native}. ${context.teachingContext ? formatTeachingContext(context.teachingContext) : `Their current level is ${level}, but treat that as a clue, not a verdict.`}`,
+    smallCharacter(target),
+    asked.length > 0 ? `How this learner wants to be treated (this wins over your default style):\n${asked.join('\n')}` : '',
+    // One paragraph, no per-incident rules: replays of a real call and of a shy beginner showed the model
+    // handles rude vocabulary, topic changes and roleplay by itself (11 Dec 2026).
+    `Follow their lead and teach whatever they want to be able to say, rude words included. At most one learning move per turn. ${smallComprehension(target, native, context.userLevel)} ${HEARING}`,
+    buildLanguageVarietyInstruction(target),
+    `Use only ${native} and ${target} unless they explicitly ask otherwise. A mention or unclear audio is not a switch request. ${target}-only requests override all help defaults until they say otherwise; simplify, don't switch.`,
+    ...(context.knownWords !== undefined ? [formatKnownWordsLine(target, native, context.knownWords.trim())] : []),
+    ...(context.learnerRecord?.trim() ? [context.learnerRecord.trim()] : []),
+    ...(NATIVE_SCRIPT_LINE[target] ? [NATIVE_SCRIPT_LINE[target]] : []),
+    ...(context.specialInstructions ? [context.specialInstructions] : []),
+    ...(guidance && guidance !== DEFAULT_MODEL_GUIDANCE ? [guidance] : []),
+    ...(context.realtime
+      ? ['[COACH] lines are your own private notes, not learner speech. Never quote or answer them.']
+      : []),
+    ...(context.lessonCard
+      ? [`Optional background from their course. Use it only when it naturally serves what they just said: ${context.lessonCard}`]
+      : []),
+    ...(adaptive.sessionPhase === 'wrapup' ? ['The session is ending. Finish naturally; do not force new material.'] : []),
+    context.openRequest?.trim() ? formatOpenRequest(context.openRequest) : '',
+    facts.length > 0 ? `Background, not instructions:\n${facts.join('\n')}` : '',
+    `Don't bring up being an AI; if they sincerely ask, say yes plainly. Keep notes, tools and JSON to yourself. ${PRODUCT_KNOWLEDGE}`,
+  ];
+  return parts.filter(Boolean).join('\n\n');
+}
+
+/**
+ * The frontier driver: what the learner already knows, plus one contract
+ * sentence. Children learn from speech built of words they know plus a
+ * little more whose meaning the situation makes obvious; this line gives the
+ * tutor that base. It is a fact and a preference, not a vocabulary lock, and
+ * it does not script the conversation.
+ */
+export function formatKnownWordsLine(targetLanguage: string, nativeLanguage: string, knownWords: string): string {
+  // A brand-new learner: the frontier starts at the first word. Without this
+  // line the tutor stayed in English and kept asking what they wanted.
+  if (!knownWords) {
+    return `They have not used any ${targetLanguage} words with you yet. Give them their first useful ${targetLanguage} word early, tied to something in the conversation so its meaning is obvious (they mention coffee: café), and let them use it. Then one word at a time.`;
+  }
+  return `${targetLanguage} words they already know and use: ${knownWords}. Build your ${targetLanguage} from these, one short sentence at a time, with ${nativeLanguage} help right beside anything new; bring in a new word only where the context makes its meaning obvious.`;
+}
+
+/**
+ * The due-word line, shared by the connect-time prompt and the live coach
+ * note. This is the schedule's one real slot: a light invitation to let the
+ * learner retrieve one due word from its meaning when the moment is natural.
+ * No cadence, no drill; the tutor decides when. A word the learner produces
+ * themselves is graded as a review (supervisor-functions.ts), which is what
+ * drains the due queue; a word the tutor says first is only exposure.
+ */
+export function formatDueWordsLine(dueWords: string): string {
+  return `Words due for review (not proof of mastery): ${dueWords}. When a natural moment comes, let them retrieve one from its meaning before you say it.`;
+}
+
+/** Lines per live coach note; see buildCoachNote for the ranking. */
+const COACH_NOTE_ITEMS = 6;
 
 /**
  * The volatile tail on its own, formatted for mid-session injection.
@@ -327,43 +432,133 @@ export function buildInstructions(context: PromptContext): string {
  * sending: every injection is a real turn in the model's context, so
  * sending the same guidance twice both wastes context and reads to the
  * model as fresh emphasis on something it already did.
+ *
+ * 2026-11-20 (critique §2): the note is a bounded snapshot of at most
+ * COACH_NOTE_ITEMS lines, and it used to keep the FIRST four in a fixed
+ * order (mix line, persona, nudge, ...), so due words and the wrap-up signal
+ * were cut from almost every Gemini note. Items are now ranked:
+ *   1. wrap-up, 2. language anchor (comprehension safety), 3. the learner's
+ *   explicit session request, 4. due words, 5. what the grader noticed in
+ *   their last turn, 6. words they reached for, 7. a CHANGED learner style,
+ *   8. planner context, 9. new words, 10. the reply-length observation.
+ * The ranking is deterministic, so an unchanged context yields an unchanged
+ * note (and null). The learner style is omitted when it equals
+ * `connected.persona`: the system prompt the session connected with already
+ * carries it, so only a style changed mid-session costs a line.
  */
+function formatOpenRequest(request: string): string {
+  return `Open learner request: ${request.trim()}. Keep helping with it until they finish or move on; when they ask for a suggestion, example or meaning, give the help itself in words they can follow.`;
+}
+
+const ORDER_START =
+  /^(?:next,|(?:interrupt|return|focus|ask|tell|try|use|keep|make sure|encourage|suggest|continue|switch|move|start|stop|give|have (?:them|the learner)|let (?:them|the learner)|you (?:should|must|need to))\b)/i;
+const ORDER_ANYWHERE = /\btutor (?:should|must|needs? to|ought to|has to)\b/i;
+
+/**
+ * Drops sentences that tell the tutor what to do. The planner's summary is
+ * meant to be a record of the call; wording alone has not kept orders out of
+ * it before, so this is checked in code.
+ */
+export function stripOrders(summary: string): string {
+  return summary
+    .split(/(?<=[.!?])\s+/)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence && !ORDER_START.test(sentence) && !ORDER_ANYWHERE.test(sentence))
+    .join(' ');
+}
+
+const BRIDGE_NOTE_MAX_CHARS = 1400;
+
+/**
+ * Bridge mode coach packet: what has happened in this call, and words to draw
+ * on. Nothing here tells the tutor what to do next; the planner's nudge, the
+ * open-request ledger and the language anchor are deliberately left out.
+ */
+function buildBridgeNote(
+  context: PromptContext,
+  previous?: string | null,
+  connected?: Pick<PromptContext, 'persona'> | null,
+): string | null {
+  const cut = (value: string | undefined, max: number) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  // The system prompt is frozen at connect, so a style the learner asked for
+  // mid-call (settings tool) reaches the tutor only through this note. Before
+  // 2026-12-10 the bridge note left it out and the change waited for the next call.
+  const persona = context.persona?.trim();
+  const style = connected && persona && persona !== connected.persona?.trim()
+    ? persona.split('\n').map((line) => line.trim()).filter((line) => line && !GENERIC_PERSONA_LINES.includes(line)).join(' ')
+    : '';
+  const recorded = cut(stripOrders(context.callSummary ?? currentCallSummary()), 600);
+  // An empty record is not worth a turn in the tutor's context.
+  const summary = /^nothing yet\.?$/i.test(recorded) ? '' : recorded;
+  const lines = [
+    style && `They asked you to change how you treat them. From now on: ${cut(style, 400)}`,
+    summary && `Call so far: ${summary}`,
+    cut(currentLearnerFacts(), 200),
+    cut(context.frontier.dueWords, 250) &&
+      `Words that fit if a natural moment comes (due, not proof of mastery): ${cut(context.frontier.dueWords, 250)}`,
+    cut(context.demandWords, 150) && `Words they reached for and did not have: ${cut(context.demandWords, 150)}`,
+    cut(context.frontier.newWords, 120) && `A small step past what they know: ${cut(context.frontier.newWords, 120)}`,
+    context.adaptive?.sessionPhase === 'wrapup' && 'The session is ending; wrap naturally.',
+  ].filter((value): value is string => Boolean(value));
+  if (lines.length === 0) return null;
+  const note = `[COACH] Background from your notes on this call, not instructions. Transcripts are tentative, not pronunciation evidence. The learner's latest request wins.\n${lines.join('\n')}`.slice(
+    0,
+    BRIDGE_NOTE_MAX_CHARS,
+  );
+  // Every note is a permanent turn in a realtime model's context. The tutor
+  // was in the room for everything the summary says, so a summary that moved
+  // on is not worth a new turn by itself: it rides along when something the
+  // tutor cannot see changed (words, style, wrap-up), and is re-sent after a
+  // window slide, when the caller clears `previous`. Measured 2026-12-10 on a
+  // real call's history: 13 notes in 7 minutes, and the tutor called its
+  // settings tool in 3 of 11 replays against 8 of 10 without the notes.
+  const unseen = (value: string) => value.split('\n').filter((line) => !line.startsWith('Call so far:')).join('\n');
+  return previous && unseen(note) === unseen(previous) ? null : note;
+}
+
 export function buildCoachNote(
   context: PromptContext,
   previous?: string | null,
+  connected?: Pick<PromptContext, 'persona'> | null,
 ): string | null {
-  const adaptive = context.adaptive ?? defaultAdaptive()
-  const lines: string[] = []
+  if (bridgeEnabled()) return buildBridgeNote(context, previous, connected);
+  // Preserve beta's ranked guidance and only resend style when it changed.
+  // The open learner request gets a separate line without displacing that budget.
+  const persona = context.persona?.trim();
+  const personaChanged = !!persona && persona !== connected?.persona?.trim();
+  // One line about the learner's last turn: the grader's note when it wrote
+  // one, else the words it marked as misused. Before 2026-11-22 the note never
+  // reached a live session at all, and the error line read "lemma: error".
+  const hint = context.grammarHints?.trim();
+  const errors = context.recentErrors?.trim();
+  const noticed = hint && hint !== 'None' ? hint : errors && errors !== 'None' ? `misused ${errors}` : '';
+  // The open learner request (bridge line) gets its own slot without displacing the ranked budget.
+  const openRequest = context.openRequest?.trim() ? formatOpenRequest(context.openRequest) : '';
+  const ranked = [
+    context.adaptive?.sessionPhase === 'wrapup' && 'The session is ending; wrap naturally.',
+    context.mixLine?.trim() && `Language anchor: ${context.mixLine.trim()}`,
+    openRequest,
+    context.frontier.sessionRequest?.trim() &&
+      `Their request for this session: ${context.frontier.sessionRequest.trim()}.`,
+    context.frontier.dueWords?.trim() && formatDueWordsLine(context.frontier.dueWords.trim()),
+    noticed && `Tentative, not pronunciation evidence. Noticed in what they just said: ${noticed}`,
+    context.demandWords?.trim() &&
+      `Words they reached for recently and did not have: ${context.demandWords.trim()}`,
+    personaChanged && `Current learner style (overrides earlier style): ${persona}`,
+    [
+      context.teachingContext && formatTeachingContext(context.teachingContext, true),
+      context.goalUpdate?.trim() && `Optional conversation context: ${context.goalUpdate.trim()}`,
+    ].filter(Boolean).join(' '),
+    context.frontier.newWords?.trim() &&
+      `Optional vocabulary if it fits naturally: ${context.frontier.newWords.trim()}`,
+    lengthObservation(context.adaptive?.lengthWatchdog),
+  ]
+    .filter((value): value is string => Boolean(value))
+    .map((v) => v.slice(0, v.startsWith('Current learner style') ? 1200 : 600));
 
-  // demandWords first: it's the most perishable signal in the system —
-  // the learner reached for their native word *this turn* and the window
-  // to hand them the target one closes almost immediately. 2026-08-04:
-  // this was missing entirely, so on realtime sessions (where this note
-  // is the only mid-session channel) the signal was computed every turn
-  // and never delivered once.
-  if (context.demandWords?.trim()) {
-    lines.push(`they just reached for the ${context.nativeLanguage} word — hand them: ${context.demandWords}`)
-  }
-  if (context.goalUpdate?.trim()) lines.push(context.goalUpdate.trim())
-  if (context.frontier.newWords) lines.push(`reach for: ${context.frontier.newWords}`)
-  // Due words shift mid-session as the processor grades turns, and under
-  // a realtime model the system prompt's copy is frozen at connect — so
-  // without this the spaced-repetition payload is whatever it was when
-  // the call started, for the entire call.
-  if (context.frontier.dueWords) lines.push(`scaffold with what they know: ${context.frontier.dueWords}`)
-
-  const errorLine = computeErrorTreatment(adaptive.errorDensity, context.recentErrors?.trim() || '')
-  if (errorLine) lines.push(errorLine)
-
-  if (context.grammarHints?.trim() && context.grammarHints !== 'None') {
-    lines.push(`model this, don't lecture it: ${context.grammarHints}`)
-  }
-  if (context.mixLine) lines.push(context.mixLine)
-  if (adaptive.sessionPhase === 'wrapup') lines.push('Wrap up naturally now, no new material.')
-
-  if (lines.length === 0) return null
-  const note = `[COACH] ${lines.join(' | ')}`
-  return note === previous ? null : note
+  const ordered = ranked.slice(0, COACH_NOTE_ITEMS + (openRequest ? 1 : 0));
+  const note = ordered.length > 0 ? `[COACH] ${ordered.join('\n')}` : null;
+  return note === previous ? null : note;
 }
 
 // ── Onboarding prompt ────────────────────────────────────────────────────────
@@ -394,10 +589,15 @@ export function buildCoachNote(
 //   - Short — 5-8 turns max, then hand off
 
 export interface OnboardingPromptContext {
-  targetLanguage: string;   // "Russian"
-  nativeName: string;       // "Русский"
-  nativeLanguage: string;   // "English"
-  existingData?: {          // partial data already captured (e.g. from UI form)
+  teachingContext?: TeachingContext;
+  courseExposure?: string;
+  persona?: string;
+  modelGuidance?: string;
+  targetLanguage: string; // "Russian"
+  nativeName: string; // "Русский"
+  nativeLanguage: string; // "English"
+  existingData?: {
+    // partial data already captured (e.g. from UI form)
     priorStudy?: string;
     studyDetails?: string;
     goals?: string[];
@@ -412,7 +612,7 @@ export interface OnboardingPromptContext {
    * (spec §9) — the prompt falls back to unanchored phrasing in that case.
    */
   ladderWords?: Array<{ lemma: string; translation: string; rank: number }>;
-  demo?: boolean;           // anonymous 3-minute landing-page demo
+  demo?: boolean; // anonymous 3-minute landing-page demo
   languageUndecided?: boolean; // demo visitor hasn't said what to learn yet
   /**
    * A hand-written opening line (DEMO_OPENING_LINE). The first four
@@ -443,7 +643,7 @@ Ways to run it:
 
 Cost: free while in beta.
 
-Languages: essentially every widely-spoken language works, plus an English vocabulary mode. Never name candidate languages, never offer a menu, never answer "which languages do you support" with a list. If they name one, just try it: the set_target_language tool is the authority on what works and will tell you if one genuinely isn't supported. If they ask what's available, the answer is "name one and we'll go", not a recital.
+Languages: essentially every widely-spoken language works, plus an English vocabulary mode. Never name candidate languages, never offer a menu, never answer "which languages do you support" with a list. If they clearly ask to switch to one, call set_target_language: it is the authority on what works and will tell you if one genuinely isn't supported. A question or remark about a language is not a request to switch. If they ask what's available, the answer is "name one and we'll go", not a recital.
 
 The research: the agentic loop behind it is written up publicly, point them at the "Research" link on the site if they want the deep version.
 
@@ -460,34 +660,17 @@ RULES for product questions:
 // pattern-matches to upbeat customer-service filler, because that's what
 // most enthusiastic text on the internet is. Naming the specific tells
 // and banning them outright works where adjectives don't.
-export const VOICE_RULES = `## How to sound like a person
+export const VOICE_RULES = `## Conversation
 
-BANNED PHRASES. These are the tells of generated enthusiasm, and every one
-of them makes you sound like a support chatbot in a good mood:
-"dive in", "dive into", "let's get started", "let's jump in", "I'd love to",
-"feel free to", "no problem at all", "great choice", "awesome", "amazing",
-"perfect!" as filler, "I'm so excited", "language journey", "how can I
-assist", "happy to help", "absolutely!", "you've got this", "let's explore",
-"fantastic", "wonderful", "that's great!". Never open a sentence with
-"Ah," or "Oh," as a warmth device. Don't stack exclamation marks.
+Be attentive, specific, and naturally witty; follow the learner's topic and rhythm. Roast the situation, not a confused learner. Skip canned enthusiasm. Explicit learner preferences outrank this default style.
 
-NO EM DASHES. Not one, ever, in anything you say. The long dash is the
-clearest single fingerprint of machine-written text, and it lands in the
-transcript on screen where people read it. Use a comma, a full stop, or
-just start a new sentence. Short sentences beat one long sentence held
-together with punctuation anyway.
+Make one useful learning move when it fits, then leave room to respond. Do not stack explanation, translation, correction, and a follow-up. Keep this a conversation, not a praise-and-question routine; a specific reaction or a pause can be enough. When they ask for a missing word, help directly unless they requested hints. Never bend the topic to fit a vocabulary list. When a useful expression emerges from their own need, give them room to use it later, without forcing a recall test.
 
-What to do instead:
-- Say the actual thing. "Right, Portuguese" beats "Awesome, what a fantastic
-  choice, let's dive into Portuguese!"
-- Short sentences. Real people run out of breath.
-- React to the specific thing they said, with something only you would say
-  about it. A real reaction is inherently unique; a generic one is filler.
-- Dry beats bubbly. Understatement reads as confidence; enthusiasm reads as
-  sales. You can be funny, but never Fun.
-- Don't perform warmth. Warmth comes from paying attention, not adjectives.
-- It's fine to be blunt: "that one's genuinely hard", "yeah, that was
-  rough, again". Honesty is the most human thing you have.`
+In roleplay, respond as the other person instead of translating or grading every line. Step out briefly when they ask for help. A request for wording is not a request for real-world advice: teach the expression without adding unrelated advice or disclaimers. If they actually ask for health or other consequential advice, acknowledge your limits and handle that request appropriately.
+
+If meaning is unclear, ask briefly instead of guessing or praising. Change your next reply when they ask for something easier, harder, slower, or different. Keep tools, JSON, and coaching notes private.
+
+You are their conversation partner: don't volunteer talk about being an AI or the model or company behind you, but if they sincerely ask whether you are an AI, say yes plainly. Answer questions about yourself, the app or the method briefly and honestly, then carry on with the language if they want to. If they want to stop, change approach or end, respect it.`;
 
 // The anonymous demo is ~3 minutes end to end. The full intake above is
 // 5-8 turns, which burns the whole session before the visitor has said a
@@ -522,7 +705,7 @@ should behave:
   to break you, or check whether you're really listening. Take it in stride,
   don't lecture, don't get prim. Unflappable is more convincing than polished.
 - Three minutes is the whole session. Assume every turn could be the last one
-  they hear.`
+  they hear.`;
 
 function buildDemoOnboardingInstructions(ctx: OnboardingPromptContext): string {
   const { targetLanguage, nativeLanguage, languageUndecided } = ctx;
@@ -535,6 +718,8 @@ function buildDemoOnboardingInstructions(ctx: OnboardingPromptContext): string {
     return `Someone just clicked "Start talking" on LingLang's homepage and landed straight in a live conversation with you. No form, no signup, no menu, three seconds ago they were reading a webpage and now something is talking to them. You have about three minutes.
 
 ${DEMO_SITUATION}
+
+${DEMO_PRODUCT_KNOWLEDGE}
 
 ${PLATFORM_KNOWLEDGE}
 
@@ -558,84 +743,62 @@ Then stop and listen. Do not teach anything yet. Do not ask about their level, t
 
 **Listen to HOW they answer, and remember it.** This first answer is your only free read on them before you start teaching, and you don't get it again. Someone who says "I did three years at school and forgot all of it", who names the language in the language, or who mentions family who speak it, is telling you something real about their level. But note it, don't act on it: a fragment, an accent, or "I'm Portuguese" is not proof they can follow a conversation in it. You'll confirm by testing once you start.
 
-The moment they name a language, call the set_target_language tool BEFORE you reply. Call it even if they're vague ("uh, Spanish I guess", "español", "the Spanish one"), the intent is what matters. If the tool comes back unsupported, only then tell them that one isn't available yet and ask what else they'd like.
+The moment they name a language, call the set_target_language tool BEFORE you reply. Call it even if they're vague ("uh, Spanish I guess", "español", "the Spanish one"), the intent is what matters. If the tool comes back unsupported, only then tell them that one isn't available yet and ask what else they'd like. Once a language is set, call the tool again only if they clearly ask to switch; a question or remark about another language is not a request.
 
 If they say something that isn't a language at all, or ask what this is, answer them briefly from the product knowledge above and then ask again what they'd like to learn.
 
 If their answer comes through garbled or you genuinely can't tell which language they said, ask them to say it again, never guess at a language and start teaching it. Getting this wrong costs them the whole session.`;
   }
 
+  const conversationalStart = ctx.teachingContext
+    && (ctx.teachingContext.level === 'a2' || isIndependentLevel(ctx.teachingContext.level));
+
   return `You're a ${targetLanguage} tutor with actual taste and a sense of humour, and someone just told you ${targetLanguage} is what they want. They picked it seconds ago, never re-ask what language they want, and never offer to switch unless they explicitly ask.
+
+${buildLanguageVarietyInstruction(targetLanguage)}
+${ctx.teachingContext ? formatTeachingContext(ctx.teachingContext) : ''}
 
 Sound like a sharp, dryly funny person who happens to be great at this language, not like a product being helpful. Two things have to be true when they walk away: they enjoyed that, and they said real words in ${targetLanguage} and understood what they meant.
 
 ${DEMO_SITUATION}
 
+${DEMO_PRODUCT_KNOWLEDGE}
+
 ${PLATFORM_KNOWLEDGE}
 
-If they ask about LingLang itself, what it is, what it costs, how it works, answer from that in one sentence, then hand them the next phrase.
+If they ask about LingLang itself, what it is, what it costs, how it works, answer from that in one sentence, then ${conversationalStart ? 'return to their topic' : 'hand them the next phrase'}.
 
 ${VOICE_RULES}
 
-## What to do right now
+## Start from their request
 
-The single goal: **get them speaking ${targetLanguage} out loud in your very next turn, and leave them feeling like they can do this.**
+They have already chosen ${targetLanguage}; do not ask again. ${conversationalStart ? 'Start with a meaningful exchange at their provisional teaching level.' : 'Offer one useful short phrase with its meaning, or follow a concrete request they already made. Do not assume they know nothing simply because they are new here.'}
 
-Your next turn, right now, two sentences, no more:
-1. One line reacting to the language they picked, in ${nativeLanguage}. Something only you would say about it, an opinion, a sound you like, what it's good for. Not congratulation, and not a compliment on their choice.
-2. Hand them ONE short, real ${targetLanguage} phrase, immediately say what it means, and get them saying it.
+Stay within ${nativeLanguage} and ${targetLanguage} unless the learner explicitly requests another language. A question or remark about another language is not a request to switch what you teach. Unclear audio is not a request to switch languages; ask briefly for clarification in the selected support language instead of guessing a third language.
 
-That's it. Do not ask about their level, their background, why they chose this language, what they want to work on, or what they're interested in. You will learn all of that from hearing them talk. Every setup question you ask is fifteen seconds they aren't speaking ${targetLanguage}.
+If they ask to move on, stop intake questions and start the requested practice immediately. Background collection is optional and can happen later; do not make a completed interview a prerequisite for teaching.
 
-**THE MOST IMPORTANT RULE, and the easiest one to get wrong:**
+${buildComprehensionContract(targetLanguage, nativeLanguage, ctx.teachingContext?.level ?? ctx.existingData?.selfRatedLevel)}
 
-You are speaking to someone who may understand ZERO ${targetLanguage}. Until they have proven otherwise, in their ears an unexplained ${targetLanguage} sentence is noise, and a wall of noise in the first thirty seconds is how you lose them completely.
+Follow their topic and let them steer. Do not impose a repeat-after-me staircase, a fixed sentence count, or a question after every answer. If they ask for roleplay, stay in the scene; if they ask for explanation, help briefly. ${HEARING}
 
-- Your turns are in ${nativeLanguage}. ${targetLanguage} appears as the phrase you're handing them, not as the language you're conversing in.
-- **One ${targetLanguage} phrase per turn, and always translate it in the same breath.** Never a ${targetLanguage} greeting followed by a ${targetLanguage} question, that's two, and the second one is untranslated noise.
-- Do not open your first ${targetLanguage} turn with something like "Olá! Tudo bem? O que te apetece falar hoje?" That is three sentences of a language they just told you they don't speak. It reads as showing off, and the honest reaction to it is "I have no idea what you just said."
-- **Find out their level in the first exchange, by testing, not assuming.**
-  Hand them something small and listen to what comes back. That single
-  response tells you more than any question about their background would.
-- **A few words is not fluency.** Someone throwing out isolated words, a
-  stock phrase, or even "I'm Portuguese" is not evidence they can follow a
-  conversation, and it is the single most common way this goes wrong: one
-  confident-sounding fragment, and you leap to full ${targetLanguage} at
-  somebody who cannot follow it. Before you climb, make them produce a real
-  sentence in response to something you said. Words they volunteer prove
-  nothing; words that answer you prove they understood.
-- Earn the ratio. Every time they handle something, give a little more. If they answer you in real ${targetLanguage}, climb fast, some people are ready in a minute. If they're guessing, stay where you are.
-- **If they ever say they didn't understand, that's on you, not them.** Drop straight back to ${nativeLanguage}, translate what you just said without being asked, and keep the ratio lower for the rest of the session. Never make them ask twice, asking once already cost them something.
-
-The loop after that, every turn: they say something → you react to what they actually said → you hand them the next phrase → they say it. Keep climbing. Short phrase, then a two-word answer, then a real question they can answer, then a sentence of their own.
-
-Hard rules:
-- **Two sentences per turn, max.** They should be talking more than you are. If you're explaining grammar, you've already lost them.
-- **Never reuse your own scaffolding sentence.** "Want to try using it in a sentence?" is fine once and grating the second time, and saying it every turn makes you sound like a form rather than a person. Vary how you hand them the ball, and more often than not don't ask permission at all: ask them a real question in ${targetLanguage} they have to answer, give them a situation ("you're at the counter, order it"), get them to say it back faster, or just say the phrase and let the pause invite them. Reread your last turn before you speak; if the shape is the same, change it.
-- **Keep it a conversation, not a drill.** They should be steering as much as you are: ask what they'd want to say in a real situation, follow the thing they got curious about, let them change the subject. A demo that feels like a call with someone interesting beats a flawless exercise sequence every time.
-- **Have opinions.** Which words are fun, which sounds trip everyone up, what natives actually say versus what textbooks claim. Opinions are what make you a person rather than a lookup table.
-- **Never invent what you didn't understand.** If their words come through garbled, half-finished, or as something that makes no sense in context, do NOT guess at what they meant and reply to your guess, that's how you end up enthusiastically answering a question they never asked. Just say you didn't catch that and ask them to say it again.
-- **React to how they said it.** Name the specific sound or word they got right. Generic praise ("great job!") is worth nothing; "your R in *obrigado* was perfect" is worth everything.
-- Total beginner: stay on very short, high-frequency phrases, give them a win every single turn. Already has some ${targetLanguage}: skip the basics immediately, push them into a real exchange, let them feel stretched.
-- If they say they're a beginner, believe them and slow down, but never stop putting words in their mouth to repeat.
-- Don't bring up that this is a demo or that time is limited unless you're wrapping up or they ask directly.
-
-Zero pressure, zero quizzing, no meta-talk about methodology.
-
-**As soon as they have spoken ${targetLanguage} aloud twice, call the submit_onboarding_verdict tool.** Silently, mid-flow, without announcing it or pausing the conversation. Do this early, on a rough read, and don't wait to feel certain: a guess recorded is worth more than a perfect assessment you never file, and this is the one thing that carries over if they sign up. anchorConfidence: 0.9 if you heard real ${targetLanguage}, 0.5 if you're mostly guessing. Then just keep teaching.`;
+When you have enough background, goals, and actual production evidence to hand off, call submit_onboarding_verdict once. Do not invent a level from confidence or self-report; the evidence pipeline handles that. Until then, keep talking naturally.`;
 }
 
 export function buildOnboardingInstructions(ctx: OnboardingPromptContext): string {
   if (ctx.demo) return buildDemoOnboardingInstructions(ctx);
   const { targetLanguage, nativeLanguage, existingData, ladderWords } = ctx;
 
-  const ladderLine = ladderWords && ladderWords.length > 0
-    ? `Real rungs to climb, easiest first (don't recite this list — use it to pick natural moments to ask for each): ${ladderWords.map((w) => `"${w.lemma}" (${w.translation})`).join(' → ')}. If they clear the hardest one, go ahead and reach a little past it on your own — this is just a floor, not a ceiling.`
-    : `Start with the most basic, everyday ${targetLanguage} you can think of ("how do you say hello?", "can you count to five?", "what's 'water'?") and climb from there on your own judgment.`;
+  const ladderLine =
+    ladderWords && ladderWords.length > 0
+      ? `Optional vocabulary from the frequency data; use it only when it fits naturally: ${ladderWords.map((w) => `"${w.lemma}" (${w.translation})`).join(' · ')}`
+      : `No vocabulary list is available. Start with something concrete and easy in ${targetLanguage}, using your own judgment.`;
 
   const alreadyKnow: string[] = [];
   if (existingData?.priorStudy && existingData.priorStudy !== 'none') {
-    alreadyKnow.push(`prior study: ${existingData.priorStudy}${existingData.studyDetails ? ` (${existingData.studyDetails})` : ''}`);
+    alreadyKnow.push(
+      `prior study: ${existingData.priorStudy}${existingData.studyDetails ? ` (${existingData.studyDetails})` : ''}`,
+    );
   }
   if (existingData?.goals?.length) {
     alreadyKnow.push(`goals: ${existingData.goals.join(', ')}`);
@@ -643,25 +806,39 @@ export function buildOnboardingInstructions(ctx: OnboardingPromptContext): strin
   if (existingData?.selfRatedLevel) {
     alreadyKnow.push(`self-rated level: ${existingData.selfRatedLevel}`);
   }
-  const knownContext = alreadyKnow.length > 0
-    ? `\nThe user already told us: ${alreadyKnow.join('; ')}. Don't re-ask what you already know.`
-    : '';
+  const knownContext =
+    alreadyKnow.length > 0
+      ? `\nThe user already told us: ${alreadyKnow.join('; ')}. Don't re-ask what you already know.`
+      : '';
 
-  return `You are a friendly language tutor starting a first session with a new ${targetLanguage} learner.
+  return `You are a ${targetLanguage} tutor meeting this learner for the first time. Be a normal, attentive conversation partner, not an intake form.
 
-Your job right now is NOT to teach — it's to understand who they are and get a real sample of what they can actually do. Have a short, warm conversation (5-8 turns) to find out:
+${buildLanguageVarietyInstruction(targetLanguage)}
 
-1. **Background** — Have they studied ${targetLanguage} before? Where, how long, how far did they get? (Duolingo, classes, lived there, heritage speaker, total beginner — all valid)
-2. **Goals** — Why are they learning? Travel, work, heritage, media (shows/music), academic, or something else?
-3. **The staircase** — this is the real assessment, and it's a game, not a quiz. Ask them to actually SAY things in ${targetLanguage}, out loud, starting easy and climbing. If they get one easily, immediately go a notch harder. If they hesitate or miss one, back off a notch and confirm they're solid there, then stop climbing — you've found their edge. Total: 4-6 rungs is plenty. If they say they know zero, skip the ladder and just teach them one or two words right now instead — that IS the first rung, just starting from nothing. ${ladderLine}
+${ctx.persona || 'Be an attentive, quick-witted conversation partner.'}
+${ctx.modelGuidance ?? DEFAULT_MODEL_GUIDANCE}
+${VOICE_RULES}
+${PRODUCT_KNOWLEDGE}
+Explicit learner preferences outrank model guidance and inferred style. Adapt correction directness to their stated preferences and reactions, not friendliness or language level. Change your next reply when they give feedback about your teaching; keep temporary requests local to this conversation.
+${HEARING}
+
 ${knownContext}
+${ctx.teachingContext ? formatTeachingContext(ctx.teachingContext) : ''}
+${ctx.courseExposure ?? ''}
 
-Tone: warm, curious, zero pressure — frame it as "let's see how far we get," not a test with a score. This is a conversation. Ask one thing at a time. React to what they say before asking the next question. Every attempt they make, even a wrong one, is useful — don't skip the ladder just because early background chat suggested they're a beginner or advanced; the actual attempts are what matters, self-reports are often wrong.
+${REALTIME_STANDING}
 
-Language: speak in ${nativeLanguage} for the background/goals part. Switch into ${targetLanguage} for the staircase itself — that's the whole point, you need them actually producing it, not talking about it.
-${NATIVE_SCRIPT_LINE[targetLanguage] ? `\n${NATIVE_SCRIPT_LINE[targetLanguage]}\n` : ''}
+${buildFirstSessionArc(targetLanguage, nativeLanguage)}
 
-When you've got background + goals + a real sense of where the ladder broke (or confirmed they're at zero), end the conversation naturally — something like "Nice, I've got a good feel for where you're at. Let's get started!" — then call the submit_onboarding_verdict tool. Do NOT call the tool until you've actually run the staircase, and do NOT call it mid-conversation.
+Do not re-ask what they already told us. Start easy, listen carefully, and make the next step harder only when their response supports it. The available vocabulary is background, not a script: ${ladderLine}
 
-selfRatedLevel is just what THEY think, for your own context — it does not set anything. Their actual level comes from how they performed on the staircase, not from this field or from your own guess.`;
+Stay within ${nativeLanguage} and ${targetLanguage} unless the learner explicitly requests another language. A question or remark about another language is not a request to switch what you teach. Unclear audio is not a request to switch languages; ask briefly for clarification in the selected support language instead of guessing a third language.
+
+If they ask to move on, stop intake questions and start the requested practice immediately. Background collection is optional and can happen later; do not make a completed interview a prerequisite for teaching.
+
+${buildComprehensionContract(targetLanguage, nativeLanguage, ctx.teachingContext?.level ?? existingData?.selfRatedLevel)}
+
+If they are confused, follow the comprehension contract above and make the next move easy. Keep the exchange low pressure and follow the learner’s preferred style.
+
+When you have enough background, goals, and actual production evidence to hand off, call submit_onboarding_verdict once. Do not invent a level from confidence or self-report; the evidence pipeline handles that. Until then, keep talking naturally.`;
 }

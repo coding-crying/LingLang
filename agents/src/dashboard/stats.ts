@@ -43,24 +43,24 @@ function dayDiff(a: string, b: string): number {
  * same calendar day collapse to one.
  */
 export function computeStreak(reviewDates: Date[], now: Date = new Date()): number {
-  if (reviewDates.length === 0) return 0;
+  return streakFromDays(reviewDates.map(localDateKey), localDateKey(now));
+}
 
-  const uniqueDesc = Array.from(new Set(reviewDates.map(localDateKey))).sort().reverse();
-  const todayKey = localDateKey(now);
-  const yesterdayKey = localDateKey(new Date(now.getTime() - 86_400_000));
-
-  const mostRecent = uniqueDesc[0];
-  if (mostRecent !== todayKey && mostRecent !== yesterdayKey) return 0;
+/**
+ * The same streak from calendar-day keys (YYYY-MM-DD) already computed in the
+ * learner's own time zone. `days` need not be sorted or unique.
+ */
+export function streakFromDays(days: string[], today: string): number {
+  if (days.length === 0) return 0;
+  const uniqueDesc = Array.from(new Set(days)).sort().reverse();
+  const mostRecent = uniqueDesc[0]!;
+  const gap = dayDiff(today, mostRecent);
+  if (gap !== 0 && gap !== 1) return 0;
 
   let streak = 1;
   for (let i = 1; i < uniqueDesc.length; i++) {
-    const later = uniqueDesc[i - 1]!;
-    const earlier = uniqueDesc[i]!;
-    if (dayDiff(later, earlier) === 1) {
-      streak++;
-    } else {
-      break;
-    }
+    if (dayDiff(uniqueDesc[i - 1]!, uniqueDesc[i]!) === 1) streak++;
+    else break;
   }
   return streak;
 }

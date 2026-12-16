@@ -1,0 +1,121 @@
+/* Evidence-driven feedback. Presentation only: no scoring or scheduling input. */
+.srs-learner-evidence, .srs-admin-inspector {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.srs-learner-evidence { margin: 0.5rem 0 0 0.5rem; }
+.srs-evidence-labels { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.srs-evidence-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 36px;
+  max-width: 100%;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-foreground);
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.srs-evidence-label strong { font-weight: 650; min-width: 0; overflow-wrap: anywhere; }
+.srs-evidence-label > span:last-child { flex-shrink: 0; }
+.srs-evidence-label:hover, .srs-evidence-label[aria-expanded='true'] { border-color: var(--accent); }
+.srs-badge-icon { display: grid; place-items: center; flex: 0 0 auto; }
+.srs-badge-divider { height: 0.8rem; width: 1px; background: currentColor; opacity: 0.25; flex-shrink: 0; }
+.srs-badge-practised { background: var(--surface-secondary); color: var(--muted); border-color: var(--border); }
+.srs-details-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0.35rem 0.15rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.srs-details-button:hover { color: var(--foreground); }
+.srs-disclosure-chevron { transition: transform 180ms ease; }
+.srs-details-button[aria-expanded='true'] .srs-disclosure-chevron { transform: rotate(180deg); }
+.srs-details-panel, .srs-admin-panel {
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 0.85rem;
+  padding: 0.85rem;
+  background: var(--surface);
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+.srs-details-panel { width: min(calc(100vw - 2rem), 26rem); max-height: calc(100dvh - 3rem); margin: auto; padding: 1.15rem; overflow-y: auto; overscroll-behavior: contain; box-shadow: var(--shadow); }
+.srs-details-panel::backdrop { background: #181b2755; }
+.srs-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 0.75rem; }
+.srs-dialog-heading h2 { font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+.srs-dialog-close { display: grid; place-items: center; width: 44px; height: 44px; flex-shrink: 0; border-radius: 50%; color: var(--muted); cursor: pointer; }
+.srs-dialog-close:hover { background: var(--surface-secondary); }
+.srs-dialog-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.srs-review-card + .srs-review-card { border-top: 1px solid var(--separator); margin-top: 0.9rem; padding-top: 0.9rem; }
+.srs-review-card header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.25rem 0.6rem; }
+.srs-review-card header strong { font-size: 1rem; font-weight: 650; }
+.srs-review-card header span { color: var(--muted); font-size: 0.75rem; }
+.srs-review-card blockquote { margin: 0.65rem 0; padding: 0.2rem 0 0.2rem 0.65rem; border-left: 2px solid var(--accent); line-height: 1.55; }
+.srs-review-reason { color: var(--muted); font-size: 0.78rem; line-height: 1.5; margin-bottom: 0.8rem; }
+.srs-review-schedule { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 0.6rem; padding: 0.7rem; border-radius: 0.6rem; background: var(--surface-secondary); }
+.srs-review-schedule dt { color: var(--muted); font-size: 0.7rem; margin-bottom: 0.2rem; }
+.srs-review-schedule dd { font-size: 0.85rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.srs-review-schedule > svg { color: var(--muted); }
+.srs-review-estimate, .srs-practice-note { margin: 0.65rem 0; color: var(--muted); font-size: 0.73rem; line-height: 1.5; }
+.srs-details-panel > small { display: block; padding-top: 0.65rem; margin-top: 0.7rem; border-top: 1px solid var(--separator); color: var(--muted); font-size: 0.7rem; line-height: 1.5; }
+.srs-conversation-summary { display: flex; justify-content: center; align-items: center; gap: 0.4rem; margin: 0.2rem 0.5rem 0.6rem; color: var(--muted); font-size: 0.75rem; }
+.srs-conversation-summary svg { color: var(--accent); }
+.srs-conversation-summary strong { color: var(--foreground); font-variant-numeric: tabular-nums; font-weight: 650; }
+.voice-word-button { font: inherit; line-height: inherit; border: 0; cursor: pointer; }
+.voice-word-button:disabled { cursor: inherit; }
+.voice-word-button:focus-visible, .srs-details-button:focus-visible, .srs-evidence-label:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.srs-inline-word { color: inherit; background: var(--accent-soft); padding: 0 0.05em; border-radius: 0.22em; }
+.voice-word-button.srs-word-recalled { color: var(--accent-soft-foreground); background-color: var(--accent-soft); border-radius: 0.22em; box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+/* A single light sweep and halo: no looping, particles, layout shift or sound.
+   Ends before the existing 1000ms evidence-animation acknowledgement. */
+@keyframes srs-recall-once {
+  0% { background-position: 140% 0; box-shadow: inset 0 -1px 0 var(--accent), 0 0 0 0 transparent; }
+  28% { box-shadow: inset 0 -1px 0 var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+  65% { background-position: -40% 0; box-shadow: inset 0 -1px 0 var(--accent), 0 0 0 5px transparent; }
+  100% { background-position: -40% 0; box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--accent) 45%, transparent), 0 0 0 5px transparent; }
+}
+.voice-word-button.srs-recall-pulse {
+  background-image: linear-gradient(105deg, transparent 30%, color-mix(in srgb, var(--accent) 32%, transparent) 49%, transparent 68%);
+  background-size: 250% 100%;
+  background-repeat: no-repeat;
+  animation: srs-recall-once 900ms cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+}
+@keyframes srs-badge-arrive { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+.srs-badge-arrive { animation: srs-badge-arrive 320ms cubic-bezier(0.22, 1, 0.36, 1) 1 both; }
+.srs-admin-inspector { flex: 0 1 auto; min-height: 0; width: min(100%, 48rem); margin: 0 auto 0.5rem; }
+.srs-admin-panel { max-height: min(24vh, 13rem); overflow-y: auto; overscroll-behavior: contain; }
+.srs-admin-panel p { margin: 0.35rem 0 0.65rem; }
+.srs-admin-panel ul { padding-left: 1.25rem; }
+.srs-admin-panel article { padding-block: 0.6rem; border-top: 1px solid var(--separator); }
+.srs-admin-panel h2 { margin: 0.8rem 0 0.5rem; font-size: 1rem; font-weight: 650; }
+.srs-admin-panel h3 { margin: 0.7rem 0 0.4rem; font-weight: 600; }
+.srs-admin-browser { min-width: 0; overflow-wrap: anywhere; padding: 1rem; border: 1px solid var(--border); border-radius: 0.75rem; }
+.srs-admin-browser > h2 { margin: 0 0 0.5rem; font-size: 1.15rem; font-weight: 650; }
+.srs-admin-browser .srs-admin-inspector { width: 100%; }
+.srs-admin-browser label { display: block; margin-block: 0.5rem; }
+.srs-admin-browser select { display: block; max-width: 100%; width: 100%; padding: 0.6rem; color: var(--foreground); border: 1px solid var(--border); border-radius: 0.5rem; background: var(--surface); }
+.srs-admin-browser .srs-admin-panel { max-height: 60vh; }
+.srs-teaching-unavailable { border-left: 2px solid var(--accent); padding-left: 0.6rem; color: var(--muted); }
+@media (pointer: coarse) { .srs-evidence-label { min-height: 44px; } }
+@media (prefers-reduced-motion: reduce) {
+  .voice-word-button.srs-recall-pulse { animation: none; background-image: none; }
+  .srs-badge-arrive { animation: none; }
+  .srs-evidence-label, .srs-disclosure-chevron { transition: none; }
+}

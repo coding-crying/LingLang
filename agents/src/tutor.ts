@@ -82,7 +82,7 @@ export default defineAgent({
       nativeLanguage: langConfig.nativeLanguage,
       userLevel: user.proficiencyLevel || 'beginner',
       persona: "You are a sharp, witty language tutor. Roast mistakes with charm — not cruelty. No cheerleading.",
-      frontier: { state: 'balance', directive: 'Just react to what they say.', dueWords: '', newWords: '' },
+      frontier: { state: 'balance', dueWords: '', newWords: '' },
     });
 
     // === CREATE AGENT ===

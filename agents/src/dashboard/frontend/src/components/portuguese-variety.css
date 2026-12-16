@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.portuguese-variety-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.portuguese-variety-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 9px 12px;
+  border: 1px solid var(--border, #d9dde3);
+  border-radius: 12px;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.portuguese-variety-choice:has(input:checked) {
+  border-color: var(--accent, #e76d51);
+  background: color-mix(in srgb, var(--accent, #e76d51) 8%, transparent);
+}
+.portuguese-variety-choice:focus-within {
+  outline: 2px solid var(--accent, #e76d51);
+  outline-offset: 2px;
+}
+.portuguese-variety-choice input {
+  flex-shrink: 0;
+  accent-color: var(--accent, #e76d51);
+}
+.portuguese-variety-choice:has(input:disabled) { opacity: 0.6; cursor: wait; }

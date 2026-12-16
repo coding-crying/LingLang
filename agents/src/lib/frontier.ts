@@ -33,8 +33,23 @@ export interface FrontierBudget {
   state: FrontierState;
   /** How many new words the tutor may reach for this turn. 0 in consolidate. */
   newWordBudget: number;
-  directive: string;
+  /**
+   * The learner's own explicit request for this session, in a few plain
+   * words; set only for an explicit 'review'/'new' session mode.
+   *
+   * 2026-11-20 (critique §3): this replaced a per-state `directive`
+   * ("Introduce up to 2 new words, each scaffolded by...", "Work only with
+   * known/review words") that was computed on every prompt build and never
+   * rendered. The computed state still acts — consolidate withholds the
+   * new-word list — but a planner command line is not added to the prompt.
+   * An explicit learner request is different: it is the learner's voice and
+   * outranks defaults, so it is rendered.
+   */
+  sessionRequest?: string;
 }
+
+export const REVIEW_SESSION_REQUEST = 'they asked to review today, so stay with words they have met and bring in nothing new';
+export const NEW_WORDS_SESSION_REQUEST = 'they asked for new words today';
 
 function newWordHeadroom(dueBacklog: number): number {
   return Math.min(3, Math.max(1, 15 - dueBacklog));
@@ -55,19 +70,14 @@ export function computeFrontierBudget(
   sessionMode: SessionMode = 'mixed',
 ): FrontierBudget {
   if (sessionMode === 'review') {
-    return {
-      state: 'consolidate',
-      newWordBudget: 0,
-      directive: 'The learner chose a review session — work only with due/known words. Introduce nothing new, even if a due word is easy.',
-    };
+    return { state: 'consolidate', newWordBudget: 0, sessionRequest: REVIEW_SESSION_REQUEST };
   }
 
   if (sessionMode === 'new') {
-    const budget = newWordHeadroom(dueBacklog);
     return {
       state: 'expand',
-      newWordBudget: budget,
-      directive: `The learner chose a new-vocabulary session — lead with new words (up to ${budget}), scaffolded by known words. Still weave in due words when they fit naturally, but don't let review dominate.`,
+      newWordBudget: newWordHeadroom(dueBacklog),
+      sessionRequest: NEW_WORDS_SESSION_REQUEST,
     };
   }
 
@@ -76,37 +86,19 @@ export function computeFrontierBudget(
   const success = recentSuccess ?? 1; // neutral: never trips consolidate/expand on success alone
 
   if (success < CONSOLIDATE_SUCCESS_THRESHOLD || dueBacklog > CONSOLIDATE_BACKLOG_THRESHOLD) {
-    return {
-      state: 'consolidate',
-      newWordBudget: 0,
-      directive: 'Work only with known/review words. Introduce nothing new.',
-    };
+    return { state: 'consolidate', newWordBudget: 0 };
   }
 
   if (recentSuccess !== null && success >= EXPAND_SUCCESS_THRESHOLD && dueBacklog < EXPAND_BACKLOG_THRESHOLD) {
-    return {
-      state: 'expand',
-      newWordBudget: newWordHeadroom(dueBacklog),
-      directive: 'Lead with new words — they have earned it.',
-    };
+    return { state: 'expand', newWordBudget: newWordHeadroom(dueBacklog) };
   }
 
-  const budget = newWordHeadroom(dueBacklog);
-  return {
-    state: 'balance',
-    newWordBudget: budget,
-    directive: `Introduce up to ${budget} new word${budget === 1 ? '' : 's'}, each scaffolded by known words in the same sentence.`,
-  };
+  return { state: 'balance', newWordBudget: newWordHeadroom(dueBacklog) };
 }
 
 /**
  * Compose the prompt-ready FrontierInfo from live word candidates + the
- * budget. This is the single place all callers go to, so the directive
- * text and the word-list tail lines can never drift apart — a fresh user
- * with zero seeded vocab (dueBacklog=0, no candidates) would otherwise get
- * a "balance" directive that budgets new words while the actual word list
- * renders empty, a dangling reference the model will visibly get confused
- * by (it did, in testing — narrated the contradiction as its reply).
+ * budget. This is the single place all callers go to.
  */
 export function buildFrontierInfo(
   dueWords: WordRef[],
@@ -116,17 +108,24 @@ export function buildFrontierInfo(
   sessionMode: SessionMode = 'mixed',
 ): FrontierInfo {
   const budget = computeFrontierBudget(dueBacklog, recentSuccess, sessionMode);
-  const dueWordsStr = formatWordList(dueWords);
-  const newWordsStr = budget.newWordBudget > 0 ? formatWordList(newWords) : '';
+  return {
+    state: budget.state,
+    dueWords: formatWordList(dueWords),
+    newWords: budget.newWordBudget > 0 ? formatWordList(newWords) : '',
+    ...(budget.sessionRequest ? { sessionRequest: budget.sessionRequest } : {}),
+  };
+}
 
-  if (!dueWordsStr && !newWordsStr) {
-    return {
-      state: budget.state,
-      directive: 'No due/new vocabulary yet — just react to what they said and get a feel for their level.',
-      dueWords: '',
-      newWords: '',
-    };
-  }
-
-  return { state: budget.state, directive: budget.directive, dueWords: dueWordsStr, newWords: newWordsStr };
+/**
+ * The words the tutor is actually offered this build, in prompt order: due,
+ * then word requests, then new words only when the budget renders them.
+ * This is the SRS selection the delivery telemetry measures; new words the
+ * frontier withholds were never candidates (critique 2026-11-20 §2: counting
+ * them inflated the "dropped before delivery" share).
+ */
+export function offeredWords(
+  view: { dueWords: WordRef[]; demandWords: WordRef[]; newWords: WordRef[] },
+  frontier: Pick<FrontierInfo, 'newWords'>,
+): WordRef[] {
+  return [...view.dueWords, ...view.demandWords, ...(frontier.newWords ? view.newWords : [])];
 }

@@ -1,18 +1,5 @@
-/* LingLang app shell styles.
- *
- * 2026-07-03: Rewritten as a skeleton pass for the mobile-first 3-tab
- * rebuild (Voice / Library / Profile). The previous version targeted a
- * dead Material-ish token scheme (--surface-low, --on-surface, --primary,
- * --secondary, --tertiary, --error, --error-container, .app-layout,
- * .panel grid rules) that no longer exists in design-tokens.css — every
- * `var(--...)` reference in the old file resolved to nothing.
- *
- * This file is intentionally minimal: reset, base typography, the
- * `.app-shell` container, and empty placeholder blocks for the tab bar /
- * top bar / bottom sheet. Later tasks own filling in `.tab-bar`,
- * `.top-bar`, `.sheet-scrim`, `.sheet-panel`, and everything inside the
- * three tabs — do not add tab/sheet content styling here.
- */
+/* Shared typography, conversation and profile surfaces. Responsive
+ * navigation lives in shell.css; library controls live in library.css. */
 
 /* ── Reset ──────────────────────────────────────────────────────────── */
 *,
@@ -48,7 +35,12 @@ textarea {
 
 /* ── Base typography ────────────────────────────────────────────────── */
 body {
-  font-family: 'Golos Text', 'Onest', system-ui, -apple-system, sans-serif;
+  font-family:
+    'Hauora',
+    'Golos Text',
+    system-ui,
+    -apple-system,
+    sans-serif;
   font-size: 15px;
   line-height: 1.5;
   background: var(--bg);
@@ -59,7 +51,7 @@ body {
 h1,
 h2,
 h3 {
-  font-family: 'Onest', 'Golos Text', system-ui, sans-serif;
+  font-family: 'Hauora', 'Golos Text', system-ui, sans-serif;
   margin: 0;
 }
 
@@ -171,6 +163,50 @@ pre,
   margin: 0 0 14px;
 }
 
+.sheet-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sheet-status {
+  color: var(--text-dim);
+  margin: 0;
+}
+
+.word-detail-sheet h2 {
+  margin: 0;
+  font-size: 24px;
+}
+
+.word-detail-translation {
+  color: var(--text-dim);
+  margin: 4px 0 0;
+}
+
+.word-detail-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 9px 16px;
+  padding: 14px;
+  border: 1px solid var(--ll-border);
+  border-radius: 12px;
+  background: var(--surface3);
+}
+
+.word-detail-grid span {
+  color: var(--text-dim);
+}
+
+.word-detail-grid strong {
+  text-align: right;
+}
+
+.conversation-stream-status {
+  margin: 8px 0;
+  text-align: center;
+}
+
 .language-sheet-list {
   display: flex;
   flex-direction: column;
@@ -276,6 +312,22 @@ pre,
   color: var(--bad);
   font-size: 13px;
   margin-top: 8px;
+}
+
+/* Shared UI motion: enter once or communicate an actual pending state. */
+@keyframes llFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes llSheet { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes llShimmer { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+@keyframes llDot { 0%, 80%, 100% { opacity: 0.4; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+@keyframes llPulse { from { opacity: 0.6; transform: scale(1); } to { opacity: 0; transform: scale(1.12); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* ── Onboarding gate ─────────────────────────────────────────────────── */
@@ -405,424 +457,215 @@ pre,
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Keep the last card clear of the bottom tab bar — without this the
+   * final content scrolls under the nav and can never be fully seen. */
+  padding-bottom: 24px;
 }
 
-.voice-pill-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-  display: inline-block;
+/* 0% progress tracks are invisible against the card surface (same
+ * lightness) — brighter outline + "not started" cue so an empty bar
+ * still reads as a bar. */
+.library-tab .progress-bar__track {
+  border: 1px solid var(--muted, #888);
 }
 
+/* Desktop-style scrollbars (with arrow buttons) look alien in a
+ * phone-shaped app — slim overlay-style thumb instead. */
+.library-tab,
+.profile-tab,
 .voice-transcript {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 8px 16px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.library-tab::-webkit-scrollbar,
+.profile-tab::-webkit-scrollbar,
+.voice-transcript::-webkit-scrollbar {
+  width: 6px;
+}
+.library-tab::-webkit-scrollbar-thumb,
+.profile-tab::-webkit-scrollbar-thumb,
+.voice-transcript::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+.library-tab::-webkit-scrollbar-track,
+.profile-tab::-webkit-scrollbar-track,
+.voice-transcript::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.profile-tab {
+  padding: 38px 42px;
+  width: 100%;
+  max-width: 940px;
+  align-self: center;
+}
+.profile-tab > h2 {
+  font-size: 30px;
+  margin-bottom: 14px;
+}
+.profile-tab > .card {
+  border-radius: 0;
+  background: none;
+  border-bottom: 1px solid var(--ll-border);
+  padding: 24px 0;
+  box-shadow: none;
+}
+.profile-tab .profile-advanced {
+  margin-top: 12px;
+}
+.profile-tab .profile-advanced > .card {
+  border-radius: 0;
+  box-shadow: none;
+  padding: 20px 0;
+  background: none;
+  border-bottom: 1px solid var(--ll-border);
+}
+button,
+input,
+select,
+textarea,
+h1,
+h2,
+h3 {
+  letter-spacing: 0;
+}
+.button--primary {
+  color: var(--accent-foreground);
+}
+.button {
+  border-radius: 7px;
+}
+.button--primary svg {
+  color: inherit;
+}
+.modal__close-trigger {
+  width: 44px;
+  height: 44px;
+}
+.modal__header {
+  padding-right: 48px;
+}
+.voice-session-context {
+  max-width: min(320px, calc(100vw - 32px));
+}
+.voice-session-context-list {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
+  margin: 10px 0 0;
 }
-
-.voice-transcript-empty {
-  color: var(--text-faint);
-  text-align: center;
-  margin-top: 30%;
-  font-size: 14px;
-}
-
-.voice-bubble-row {
+.voice-session-context-list div {
   display: flex;
-  align-items: flex-end;
+  flex-direction: column;
+  gap: 2px;
+}
+.voice-session-context-list dt {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.voice-session-context-list dd {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+@media (max-width: 700px) {
+
+  .profile-tab {
+    padding: 22px 20px;
+  }
+  .profile-tab > h2 {
+    font-size: 26px;
+  }
+  .profile-tab input,
+  .profile-tab select {
+    font-size: 16px;
+  }
+}
+
+/* Signup card: what LingLang is, for someone who has never seen it. */
+.auth-how {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: left;
 }
 
-.voice-bubble-row-agent {
-  justify-content: flex-start;
+.auth-how li {
+  position: relative;
+  padding-left: 18px;
+  line-height: 1.5;
 }
 
-.voice-bubble-row-user {
-  flex-direction: column;
-  align-items: flex-end;
+.auth-how li::before {
+  content: '→';
+  position: absolute;
+  left: 0;
+  color: var(--accent);
 }
 
-.voice-avatar {
-  flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: var(--teal-soft);
-  border: 1px solid var(--teal-border);
-  color: var(--teal);
+/* Profile tab: backend selection, API keys and BYO providers sit behind a
+   native <details> disclosure, so a new learner opening Profile lands on
+   their own progress instead of on endpoint URLs. */
+.profile-advanced > summary {
+  cursor: pointer;
+  list-style: none;
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--border, #444);
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.profile-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.profile-advanced > summary::after {
+  content: '▾';
+  color: var(--accent);
   font-size: 12px;
-  font-weight: 700;
 }
 
-.voice-bubble {
-  border-radius: 16px;
-  padding: 10px 14px;
-  font-size: 14.5px;
-  line-height: 1.45;
+.profile-advanced[open] > summary {
+  margin-bottom: 16px;
 }
 
-.voice-bubble-agent {
-  max-width: 88%;
-  background: var(--surface2);
-  color: var(--text);
-  border-bottom-left-radius: 4px;
+.profile-advanced[open] > summary::after {
+  content: '▴';
 }
 
-.voice-bubble-user {
-  max-width: 88%;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-  color: var(--text);
-  border-bottom-right-radius: 4px;
+.profile-advanced-hint {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
 }
 
-.voice-bubble-caption {
-  color: var(--text-faint);
-  font-size: 11.5px;
-  margin-top: 2px;
-}
-
-.voice-word {
-  color: var(--text);
-}
-
-.voice-word-tappable {
-  cursor: pointer;
-}
-
-/* User's full transcript line (2026-07-11) — shown above the color-coded
-   chips so native-language words (which produce no chips) are visible. */
+/* Legacy VoiceRoom (debug) transcript extras. */
 .bubble-user-text {
   margin-bottom: 4px;
 }
-
-/* Playback of the turn's mic capture (what the model actually heard). */
 .bubble-audio {
   display: block;
   width: 100%;
   max-width: 260px;
   height: 32px;
   margin: 4px 0;
-}
-
-.chip-mastered {
-  color: var(--text);
-}
-
-.chip-new {
-  color: var(--new);
-}
-
-.chip-scaffolded {
-  color: var(--good);
-  border-bottom: 1px dotted var(--good);
-}
-
-.chip-wrong_use,
-.chip-recall_fail,
-.chip-native_substitution,
-.chip-wrong_tone {
-  color: var(--bad);
-  border-bottom: 1px dotted var(--bad);
-}
-
-.voice-bubble-waveform {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.voice-waveform {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  height: 22px;
-}
-
-.voice-waveform-bar {
-  display: inline-block;
-  width: 3px;
-  background: var(--ll-accent);
-  border-radius: 2px;
-  animation: llShimmer 1s ease-in-out infinite;
-  transform-origin: bottom;
-}
-
-.voice-waveform-duration {
-  font-size: 11.5px;
-  color: var(--text-dim);
-}
-
-.voice-typing-dots {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  background: var(--surface2);
-  border-radius: 16px;
-  padding: 10px 14px;
-}
-
-.voice-typing-dots span {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-dim);
-  display: inline-block;
-  animation: llDot 1.2s ease-in-out infinite;
-}
-
-.voice-controls {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 14px 20px calc(14px + env(safe-area-inset-bottom));
-  background: var(--scrim);
-}
-
-/* ── VoiceControl: PTT / hands-free (Task 5) ───────────────────────── */
-
-/* 2026-07-04 (user feedback): was a 3-row column (mode switch / PTT stage /
-   disconnect), which made the whole bar too tall. Now a single row —
-   mode switch and disconnect flank the PTT stage left/right instead of
-   stacking above/below it. */
-.voicectl {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
-  background: var(--scrim);
-}
-
-.voicectl-side {
-  flex: 0 0 auto;
-  min-width: 76px;
-  display: flex;
-  align-items: center;
-}
-
-.voicectl-side-left {
-  justify-content: flex-start;
-}
-
-.voicectl-side-right {
-  justify-content: flex-end;
-}
-
-.voicectl-modeswitch {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-}
-
-.voicectl-modelabel {
-  font-size: 11px;
-  color: var(--text-faint);
-  transition: color .15s ease;
-  white-space: nowrap;
-}
-
-.voicectl-modelabel.active {
-  color: var(--text);
-  font-weight: 600;
-}
-
-.voicectl-switch {
-  background: none;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  line-height: 0;
-}
-
-.voicectl-switch-track {
-  display: inline-block;
-  position: relative;
-  width: 42px;
-  height: 24px;
-  border-radius: 999px;
-  background: var(--surface2);
-  transition: background .18s ease;
-}
-
-.voicectl-switch-track[data-on="true"] {
-  background: var(--ll-accent);
-}
-
-.voicectl-switch-knob {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--text);
-  transition: left .18s ease;
-}
-
-.voicectl-switch-knob[data-on="true"] {
-  left: 21px;
-}
-
-.voicectl-stage {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 100px;
-}
-
-/* PTT button — 72px (was 84px, 2026-07-04 height-reduction pass): still
-   well above the 44px min touch-target guideline. */
-
-/* Fixed to exactly the button's own box (2026-07-14 bug fix): this used
-   to be an auto-height flex column containing BOTH the button and the
-   hint text below it, so when the hint grew from "Hold to talk" to
-   "0:03 — release to send · swipe up to cancel" on press, the taller
-   column got re-centered by .voicectl-stage's `align-items: center`,
-   visibly shoving the button upward mid-hold. The hint is now
-   absolutely positioned (see .voicectl-hint) so its length can never
-   affect this box's height or the button's position. */
-.voicectl-ptt-wrap {
-  position: relative;
-  width: 72px;
-  height: 72px;
-}
-
-.voicectl-pulse-ring {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 72px;
-  height: 72px;
-  border-radius: 50%;
-  border: 1px solid var(--accent);
-  animation: llPulse 1.4s ease-out infinite;
-  pointer-events: none;
-}
-
-.voicectl-ptt-btn {
-  position: relative;
-  width: 72px;
-  height: 72px;
-  border-radius: 50%;
-  border: 1px solid var(--accent);
-  background: color-mix(in oklch, var(--accent) 14%, transparent);
-  color: var(--accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  touch-action: none;
-  user-select: none;
-  box-shadow: var(--shadow-field, none);
-  transition: background .12s ease, transform .12s ease;
-}
-
-.voicectl-ptt-btn.held {
-  background: var(--accent);
-  color: var(--accent-foreground);
-  transform: scale(1.03);
-}
-
-.voicectl-ptt-btn.held.cancelling {
-  background: var(--danger);
-  border-color: var(--danger);
-  color: var(--danger-foreground);
-  transform: scale(0.94);
-}
-
-.voicectl-ptt-bars {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-}
-
-.voicectl-ptt-bar {
-  display: inline-block;
-  width: 4px;
-  height: 100%;
-  border-radius: 2px;
-  background: currentColor;
-  transform: scaleY(.4);
-  transform-origin: center;
-}
-
-.voicectl-ptt-btn.held .voicectl-ptt-bar {
-  animation: llBar .6s ease-in-out infinite;
-}
-
-.voicectl-ptt-btn.held.cancelling .voicectl-ptt-bar {
-  animation: none;
-  transform: scaleY(.4);
-}
-
-.voicectl-hint {
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  width: max-content;
-  max-width: 260px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--text-dim);
-}
-
-.voicectl-hint.cancelling {
-  color: var(--danger);
-  font-weight: 600;
-}
-
-/* Hands-free orb */
-
-.voicectl-handsfree-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-}
-
-.voicectl-orb {
-  width: 72px;
-  height: 72px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 38% 32%, var(--accent-soft), rgba(0, 0, 0, 0) 70%);
-  border: 1px solid var(--accent-border);
-  animation: llBreathe 2.6s ease-in-out infinite;
-}
-
-.voicectl-orb-listening {
-  animation-duration: 2.2s;
-}
-
-.voicectl-orb-thinking {
-  animation-duration: 1.4s;
-  border-color: var(--teal-border);
-  background: radial-gradient(circle at 38% 32%, var(--teal-soft), rgba(0, 0, 0, 0) 70%);
-}
-
-.voicectl-orb-speaking {
-  animation-duration: 0.9s;
-}
-
-.voicectl-disconnect {
-  padding: 8px 14px;
-  font-size: 13px;
 }
 
 /* Login screen — only reached if a session expires while the SPA is
@@ -878,7 +721,7 @@ pre,
   font-size: 1rem;
   margin-bottom: 0.75rem;
   outline: none;
-  transition: border-color .15s ease;
+  transition: border-color 0.15s ease;
 }
 
 .login-card input:focus {
@@ -899,7 +742,7 @@ pre,
 }
 
 .login-card .btn-primary:hover {
-  opacity: .9;
+  opacity: 0.9;
 }
 
 .login-err {
@@ -908,12 +751,100 @@ pre,
   margin-top: 0.75rem;
 }
 
-/* ── Debug tab (admin-only trace view) ─────────────────────────────────
-   2026-08-04: AgentFlow was written against a stylesheet that no longer
-   exists (it lived in the pre-tab VoiceRoom UI). These rules cover both
-   the new DebugTab chrome (.dbg-*) and the AgentFlow classes that lost
-   their definitions (.panel, .flow-scroll, .log-count, .empty-state),
-   scoped under .debug-tab so nothing else in the app is affected. */
+.debug-tab .dbg-benchmark-current {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.debug-tab .dbg-benchmark-match {
+  color: var(--ll-success, #5ba87a);
+  font-size: 0.75rem;
+}
+
+.debug-tab .dbg-benchmark-unmatched {
+  color: var(--text-faint);
+  font-size: 0.75rem;
+}
+
+.debug-tab .dbg-benchmark-note {
+  color: var(--text-dim);
+  font-size: 0.74rem;
+  line-height: 1.45;
+}
+
+.debug-tab .dbg-benchmark-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.55rem;
+}
+
+.debug-tab .dbg-benchmark-card {
+  position: relative;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  padding: 0.65rem;
+  background: var(--bg);
+}
+
+.debug-tab .dbg-benchmark-card.is-active {
+  border-color: var(--ll-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ll-accent) 35%, transparent);
+}
+
+.debug-tab .dbg-benchmark-model {
+  font-weight: 650;
+  font-size: 0.82rem;
+}
+
+.debug-tab .dbg-benchmark-id {
+  margin-top: 0.12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.debug-tab .dbg-benchmark-stat {
+  margin-top: 0.6rem;
+  color: var(--text-dim);
+  font-size: 0.76rem;
+}
+
+.debug-tab .dbg-benchmark-stat strong {
+  color: var(--text);
+  font-size: 1.15rem;
+}
+
+.debug-tab .dbg-benchmark-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.2rem 0.45rem;
+  margin-top: 0.45rem;
+  color: var(--text-faint);
+  font-size: 0.69rem;
+}
+
+.debug-tab .dbg-benchmark-stats b {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+
+.debug-tab .dbg-benchmark-badge {
+  display: inline-block;
+  margin-top: 0.55rem;
+  padding: 0.16rem 0.35rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ll-accent) 16%, transparent);
+  color: var(--ll-accent);
+  font-size: 0.64rem;
+}
+
+.debug-tab .dbg-benchmark-badge.is-muted {
+  background: var(--border-soft);
+  color: var(--text-dim);
+}
 
 .debug-tab {
   overflow-y: auto;
@@ -963,9 +894,16 @@ pre,
 }
 
 .debug-tab .dbg-btn:hover,
-.debug-tab .btn-text:hover { color: var(--text); }
+.debug-tab .btn-text:hover {
+  color: var(--text);
+}
 
-.debug-tab .dbg-body { padding: 0.75rem; display: flex; flex-direction: column; gap: 0.9rem; }
+.debug-tab .dbg-body {
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
 
 .debug-tab .dbg-kv {
   display: grid;
@@ -973,10 +911,21 @@ pre,
   gap: 0.35rem 0.75rem;
 }
 
-.debug-tab .dbg-kv > div { display: flex; gap: 0.4rem; align-items: baseline; }
-.debug-tab .dbg-k { color: var(--text-faint); min-width: 4.5rem; }
+.debug-tab .dbg-kv > div {
+  display: flex;
+  gap: 0.4rem;
+  align-items: baseline;
+}
+.debug-tab .dbg-k {
+  color: var(--text-faint);
+  min-width: 4.5rem;
+}
 
-.debug-tab .dbg-section { display: flex; flex-direction: column; gap: 0.4rem; }
+.debug-tab .dbg-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
 
 .debug-tab .dbg-section-title {
   font-weight: 600;
@@ -986,7 +935,12 @@ pre,
   letter-spacing: 0.04em;
 }
 
-.debug-tab .dbg-meta { color: var(--text-faint); font-weight: 400; text-transform: none; letter-spacing: 0; }
+.debug-tab .dbg-meta {
+  color: var(--text-faint);
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
 
 .debug-tab .dbg-quote {
   border-left: 2px solid var(--ll-accent);
@@ -995,7 +949,11 @@ pre,
   line-height: 1.45;
 }
 
-.debug-tab .dbg-raw { border: 1px solid var(--border-soft); border-radius: 8px; overflow: hidden; }
+.debug-tab .dbg-raw {
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  overflow: hidden;
+}
 
 .debug-tab .dbg-raw-toggle {
   width: 100%;
@@ -1012,7 +970,9 @@ pre,
   text-align: left;
 }
 
-.debug-tab .dbg-raw-toggle:hover { color: var(--text); }
+.debug-tab .dbg-raw-toggle:hover {
+  color: var(--text);
+}
 
 .debug-tab .dbg-pre,
 .debug-tab pre {
@@ -1030,10 +990,25 @@ pre,
   overflow: auto;
 }
 
-.debug-tab .dbg-sub { border-top: 1px solid var(--border-soft); padding-top: 0.5rem; display: flex; flex-direction: column; gap: 0.35rem; }
-.debug-tab .dbg-sub-role { font-weight: 600; font-size: 0.76rem; }
+.debug-tab .dbg-sub {
+  border-top: 1px solid var(--border-soft);
+  padding-top: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.debug-tab .dbg-sub-role {
+  font-weight: 600;
+  font-size: 0.76rem;
+}
 
-.debug-tab .dbg-trace { max-height: 18rem; overflow: auto; display: flex; flex-direction: column; gap: 0.15rem; }
+.debug-tab .dbg-trace {
+  max-height: 18rem;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
 
 .debug-tab .dbg-trace-row {
   display: flex;
@@ -1043,11 +1018,23 @@ pre,
   line-height: 1.5;
 }
 
-.debug-tab .dbg-trace-ev { color: var(--teal); flex-shrink: 0; }
-.debug-tab .dbg-trace-detail { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.debug-tab .dbg-trace-ev {
+  color: var(--teal);
+  flex-shrink: 0;
+}
+.debug-tab .dbg-trace-detail {
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .debug-tab .dbg-empty,
-.debug-tab .empty-state { color: var(--text-faint); font-size: 0.78rem; padding: 0.4rem 0; }
+.debug-tab .empty-state {
+  color: var(--text-faint);
+  font-size: 0.78rem;
+  padding: 0.4rem 0;
+}
 
 .debug-tab .log-count {
   color: var(--text-faint);
@@ -1056,4 +1043,12 @@ pre,
   margin-left: 0.35rem;
 }
 
-.debug-tab .flow-scroll { max-height: 32rem; overflow: auto; padding: 0.6rem; display: flex; flex-direction: column; gap: 0.6rem; }
+.debug-tab .flow-scroll {
+  max-height: 32rem;
+  overflow: auto;
+  padding: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+/* Session-scoped SRS presentation lives in srs-feedback.css. */

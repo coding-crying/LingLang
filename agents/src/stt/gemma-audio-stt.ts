@@ -172,6 +172,27 @@ function framesToAudioPayload(frames: AudioFrame[]): { event: stt.SpeechEvent; w
   };
 }
 
+/**
+ * Register a chunk of user audio captured outside the STT node.
+ *
+ * Realtime (S2S) sessions have no STT node, so nothing populates the audio
+ * registry and the learner's turns lose playback + duration context. The
+ * UserAudioTap hands us the frames for a VAD-derived utterance span; this
+ * reuses the STT's own encoder/registry so a tapped span is indistinguishable
+ * from an STT-produced one downstream.
+ *
+ * Returns null when there is nothing usable to register.
+ */
+export function registerUserAudioSpan(frames: AudioFrame[]): { audioId: string; durationSec: number } | null {
+  const payload = framesToAudioPayload(frames);
+  if (!payload) return null;
+  const text = payload.event.alternatives?.[0]?.text ?? '';
+  const audioId = /key=([^\s\]]+)/.exec(text)?.[1];
+  if (!audioId) return null;
+  const entry = audioPayloadRegistry.get(audioId);
+  return { audioId, durationSec: entry?.durationSec ?? 0 };
+}
+
 /** Empty transcript event — used to short-circuit micro-segments / mic taps. */
 function emptyTranscriptEvent(): stt.SpeechEvent {
   return {
@@ -192,7 +213,7 @@ function emptyTranscriptEvent(): stt.SpeechEvent {
  * Kept as an injected closure so this module stays decoupled from
  * supervisor-functions' heavy import graph.
  */
-export type TranscribeFn = (audioUri: string, durationSec: number) => Promise<string | null>;
+export type TranscribeFn = (audioUri: string, durationSec: number, signal?: AbortSignal) => Promise<string | null>;
 
 export class GemmaAudioSTT extends stt.STT {
   label = 'gemma-audio-stt';
@@ -233,6 +254,7 @@ export class GemmaAudioSTT extends stt.STT {
   // whose text is the [AUDIO_PAYLOAD:...] placeholder that GemmaAudioLLM
   // intercepts to forward raw audio to vLLM.
   protected async _recognize(frame: AudioFrame | AudioFrame[], abortSignal?: AbortSignal): Promise<stt.SpeechEvent> {
+    if (abortSignal?.aborted) return emptyTranscriptEvent();
     const frames = Array.isArray(frame) ? frame : [frame];
     const result = framesToAudioPayload(frames);
     if (!result) {
@@ -263,21 +285,27 @@ export class GemmaAudioSTT extends stt.STT {
     // exactly what makes the transcript available as an anchor.
     if (this.transcribeFn) {
       const placeholder = event.alternatives![0]!.text;
-      const keyMatch = placeholder.match(/key=([A-Za-z0-9]+)/);
-      const entry = keyMatch ? audioPayloadRegistry.get(keyMatch[1]!) : undefined;
-      if (entry) {
+      const key = placeholder.match(/key=([A-Za-z0-9]+)/)?.[1];
+      const entry = key && audioPayloadRegistry.get(key);
+      if (key && entry) {
+        const t0 = Date.now();
+        let transcript: string | null = null;
         try {
-          const t0 = Date.now();
-          const transcript = await this.transcribeFn(entry.uri, entry.durationSec);
-          if (transcript && transcript.trim()) {
-            entry.transcript = transcript.trim();
-            event.alternatives![0]!.text = `${placeholder} ${transcript.trim()}`;
-            console.log(`[GemmaAudioSTT] Transcribed in ${Date.now() - t0}ms: "${transcript.trim().slice(0, 80)}"`);
-          } else {
-            console.log(`[GemmaAudioSTT] Transcription empty (${Date.now() - t0}ms) — placeholder-only fallback`);
-          }
+          transcript = await this.transcribeFn(entry.uri, entry.durationSec, abortSignal);
         } catch (err) {
-          console.warn(`[GemmaAudioSTT] Transcription failed — placeholder-only fallback: ${String(err).slice(0, 100)}`);
+          if (!abortSignal?.aborted) console.warn(`[GemmaAudioSTT] Transcription failed: ${String(err).slice(0, 100)}`);
+        }
+        // A placeholder is itself a conversation trigger. Never publish it on cancellation.
+        if (abortSignal?.aborted) {
+          audioPayloadRegistry.delete(key);
+          return emptyTranscriptEvent();
+        }
+        if (transcript?.trim()) {
+          entry.transcript = transcript.trim();
+          event.alternatives![0]!.text = `${placeholder} ${entry.transcript}`;
+          console.log(`[GemmaAudioSTT] Transcribed in ${Date.now() - t0}ms: "${entry.transcript.slice(0, 80)}"`);
+        } else {
+          console.log(`[GemmaAudioSTT] Transcription empty (${Date.now() - t0}ms) — placeholder-only fallback`);
         }
       }
     }

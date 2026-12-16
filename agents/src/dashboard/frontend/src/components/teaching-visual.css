@@ -1,0 +1,187 @@
+/* Teaching cards shown in the transcript, and the tutor voice picker.
+ * The target phrase is the hero; the meaning is revealed on request. */
+.teaching-visual {
+  position: relative;
+  max-width: 650px;
+  margin: 12px 0 20px;
+  border-radius: var(--shape-panel);
+  background: var(--surface);
+  box-shadow:
+    inset 0 0 0 1px var(--separator),
+    0 1px 0 var(--separator);
+  color: var(--text);
+  overflow: hidden;
+  animation: llRise var(--dur-base) var(--ease-out) both;
+}
+.teaching-card-content {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 20px 52px 20px 20px;
+}
+.teaching-card-content figure {
+  flex: 0 0 150px;
+  margin: 0;
+}
+.teaching-card-content img {
+  width: 150px;
+  height: 125px;
+  border-radius: var(--shape-tile);
+  background: #f5f1e9;
+  object-fit: contain;
+}
+.teaching-card-content figcaption {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.teaching-visual figcaption a {
+  color: inherit;
+  text-underline-offset: 3px;
+}
+.teaching-card-copy {
+  min-width: 0;
+}
+.teaching-card-eyebrow {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.teaching-card-copy h3 {
+  margin: 2px 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.teaching-card-target {
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-size: clamp(24px, 3.4vw, 34px);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.teaching-card-target mark {
+  padding: 0 3px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-foreground);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.teaching-card-meaning > button {
+  min-height: 44px;
+  margin-inline-start: -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.teaching-card-meaning-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--dur-base) var(--ease-out);
+}
+.teaching-card-meaning[data-open='true'] .teaching-card-meaning-body {
+  grid-template-rows: 1fr;
+}
+.teaching-card-meaning-body > p {
+  min-height: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.teaching-card-meaning-body > p:not([hidden]) {
+  animation: llFadeIn var(--dur-base) ease both;
+}
+.teaching-visual-close {
+  position: absolute;
+  z-index: 1;
+  top: 4px;
+  inset-inline-end: 4px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 24px;
+  cursor: pointer;
+}
+.teaching-visual-close:hover {
+  background: var(--surface-secondary);
+}
+.teaching-visual-restore {
+  min-height: 44px;
+  margin: 10px 0;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: var(--shape-key);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: inherit;
+}
+.tutor-voice-picker {
+  margin: 16px 0;
+  padding: 20px;
+  border: 1px solid var(--separator);
+  border-radius: 18px;
+}
+.tutor-voice-picker h3 {
+  margin: 0 0 6px;
+}
+.tutor-voice-picker p {
+  margin: 6px 0 12px;
+  font-size: 13px;
+  opacity: 0.8;
+}
+.tutor-voice-picker select {
+  width: 100%;
+  min-height: 46px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: inherit;
+}
+.tutor-voice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.tutor-voice-actions button {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-secondary);
+  color: inherit;
+  cursor: pointer;
+}
+.tutor-voice-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+@media (max-width: 480px) {
+  .teaching-card-content {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 16px 48px 16px 16px;
+  }
+  .teaching-card-content figure {
+    flex: auto;
+  }
+  .teaching-card-content img {
+    width: 140px;
+    height: 100px;
+  }
+}

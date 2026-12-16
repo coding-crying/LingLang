@@ -1,5 +1,9 @@
 # LingLang
 
+**Choose how to run it:** [Hosted tutor](https://dashboard.linglang.app/) · [LingLang Home installation guide](https://github.com/coding-crying/LingLang/blob/linglang-home-v1.0.0-rc.3/docs/linglang-home/INSTALL.md)
+
+Home is an optional Linux Docker/Podman preview. Use the tagged version in the guide for a local household server. CPU voice is slow; the hosted tutor and Home have different voice and lesson-planning capabilities.
+
 A voice language tutor that models what you know, word by word.
 
 You talk to it. While you talk, a second model reads the transcript and updates a

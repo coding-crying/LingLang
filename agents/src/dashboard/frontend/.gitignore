@@ -1,0 +1,3 @@
+# Fixture builds (vite.*.config.ts)
+.chat-cards-dist/
+.teaching-visual-dist/
